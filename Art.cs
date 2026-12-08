@@ -1,0 +1,184 @@
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace GameLauncher;
+
+/// <summary>
+/// تحميل صور الألعاب (غلاف طولي + خلفية + شعار) من خوادم Steam العامة.
+/// يعمل لأي لعبة موجودة في متجر Steam حتى لو كانت مثبتة من لانشر آخر.
+/// </summary>
+public static class Art
+{
+    public const int Version = 2;
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    public static string Dir => Path.Combine(Library.AppDir, "art");
+
+    const string AssetBase = "https://shared.akamai.steamstatic.com/store_item_assets/";
+    static readonly string[] Cdns =
+    {
+        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{0}/{1}",
+        "https://cdn.cloudflare.steamstatic.com/steam/apps/{0}/{1}",
+    };
+
+    static Art() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 PSWin/1.1");
+
+    public static bool NeedsArt(Game g) =>
+        g.ArtVer < Version || (!g.ArtTried && (!File.Exists(g.Cover) || !File.Exists(g.Hero)));
+
+    /// <summary>هل الصورة عريضة (مثل header) وليست غلافاً طولياً؟</summary>
+    public static bool IsWide(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var fs = File.OpenRead(path);
+            using var img = Image.FromStream(fs, false, false);
+            return img.Width > img.Height * 0.9;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>يرجع true إذا تغيّر شيء.</summary>
+    public static async Task<bool> Fetch(Game g, bool force = false)
+    {
+        g.ArtTried = true;
+        g.ArtVer = Version;
+        string? id = force ? null : (g.SteamAppId != "" ? g.SteamAppId : null);
+        var m = Regex.Match(g.Target ?? "", @"steam://rungameid/(\d+)");
+        if (m.Success) id = m.Groups[1].Value;
+        id ??= await SearchSteam(g.Name);
+        if (id == null) return false;
+        g.SteamAppId = id;
+        Directory.CreateDirectory(Dir);
+
+        var assets = await GetAssets(id);
+        bool changed = false;
+
+        async Task<string?> Get(string kind, params string[] keys)
+        {
+            foreach (var k in keys)
+                if (assets.TryGetValue(k, out var url))
+                {
+                    var p = await DownloadUrl(url, id, kind);
+                    if (p != null) return p;
+                }
+            return null;
+        }
+
+        if (force || !File.Exists(g.Cover) || IsWide(g.Cover))
+        {
+            var p = await Get("cover", "library_capsule_2x", "library_capsule")
+                    ?? await Download(id, "library_600x900_2x.jpg", "cover")
+                    ?? await Download(id, "library_600x900.jpg", "cover");
+            if (p == null && !File.Exists(g.Cover))
+                p = await Get("cover", "header", "main_capsule") ?? await Download(id, "header.jpg", "cover");
+            if (p != null) { g.Cover = p; changed = true; }
+        }
+        if (force || !File.Exists(g.Hero))
+        {
+            var p = await Get("hero", "library_hero_2x", "library_hero")
+                    ?? await Download(id, "library_hero.jpg", "hero")
+                    ?? await Get("hero", "page_background", "hero_capsule_2x", "hero_capsule");
+            if (p != null) { g.Hero = p; changed = true; }
+        }
+        if (force || !File.Exists(g.Logo))
+        {
+            var p = await Get("logo", "library_logo_2x", "library_logo", "logo_2x", "logo")
+                    ?? await Download(id, "logo.png", "logo");
+            if (p != null) { g.Logo = p; changed = true; }
+        }
+        return changed;
+    }
+
+    /// <summary>روابط صور اللعبة من واجهة متجر Steam (تدعم الروابط الجديدة المشفّرة).</summary>
+    static async Task<Dictionary<string, string>> GetAssets(string id)
+    {
+        var res = new Dictionary<string, string>();
+        try
+        {
+            var input = $"{{\"ids\":[{{\"appid\":{id}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"US\",\"steam_realm\":1}},\"data_request\":{{\"include_assets\":true}}}}";
+            var json = await Http.GetStringAsync(
+                "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + Uri.EscapeDataString(input));
+            using var doc = JsonDocument.Parse(json);
+            var item = doc.RootElement.GetProperty("response").GetProperty("store_items")[0];
+            if (!item.TryGetProperty("assets", out var a)) return res;
+            var fmt = a.TryGetProperty("asset_url_format", out var f) ? f.GetString() ?? "" : "";
+            if (fmt == "") return res;
+            foreach (var p in a.EnumerateObject())
+            {
+                if (p.Value.ValueKind != JsonValueKind.String || p.Name == "asset_url_format") continue;
+                res[p.Name] = AssetBase + fmt.Replace("${FILENAME}", p.Value.GetString());
+            }
+            // الشعار غالباً موجود في نفس المجلد حتى لو ما ذُكر
+            if (!res.ContainsKey("logo")) res["logo"] = AssetBase + fmt.Replace("${FILENAME}", "logo.png");
+            if (!res.ContainsKey("logo_2x")) res["logo_2x"] = AssetBase + fmt.Replace("${FILENAME}", "logo_2x.png");
+        }
+        catch { }
+        return res;
+    }
+
+    static async Task<string?> Download(string id, string file, string kind)
+    {
+        foreach (var cdn in Cdns)
+        {
+            var p = await DownloadUrl(string.Format(cdn, id, file), id, kind);
+            if (p != null) return p;
+        }
+        return null;
+    }
+
+    static async Task<string?> DownloadUrl(string? url, string id, string kind)
+    {
+        if (string.IsNullOrEmpty(url)) return null;
+        try
+        {
+            using var resp = await Http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode) return null;
+            var type = resp.Content.Headers.ContentType?.MediaType ?? "";
+            if (!type.StartsWith("image")) return null;
+            var bytes = await resp.Content.ReadAsByteArrayAsync();
+            if (bytes.Length < 2000) return null;
+            var ext = type.Contains("png") ? ".png" : ".jpg";
+            var path = Path.Combine(Dir, $"{id}_{kind}{ext}");
+            foreach (var old in new[] { ".png", ".jpg" })
+            {
+                var o = Path.Combine(Dir, $"{id}_{kind}{old}");
+                if (o != path && File.Exists(o)) try { File.Delete(o); } catch { }
+            }
+            await File.WriteAllBytesAsync(path, bytes);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    static string Norm(string s) => Regex.Replace(s.ToLowerInvariant()
+        .Replace("™", "").Replace("®", "").Replace("©", "")
+        .Replace(" edition", "").Replace("game of the year", "goty"), @"[^a-z0-9]", "");
+
+    /// <summary>البحث عن رقم اللعبة في متجر Steam بالاسم.</summary>
+    public static async Task<string?> SearchSteam(string name)
+    {
+        var q = Regex.Replace(name, "[™®©]", "").Trim();
+        if (q.Length < 2) return null;
+        try
+        {
+            var json = await Http.GetStringAsync(
+                $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(q)}&l=english&cc=US");
+            using var doc = JsonDocument.Parse(json);
+            var items = doc.RootElement.GetProperty("items").EnumerateArray()
+                .Select(i => (id: i.GetProperty("id").ToString(), name: i.GetProperty("name").GetString() ?? "")).ToList();
+            if (items.Count == 0) return null;
+            var nq = Norm(q);
+            var exact = items.FirstOrDefault(i => Norm(i.name) == nq);
+            if (exact.id != null) return exact.id;
+            if (nq.Length >= 4)
+            {
+                var close = items.FirstOrDefault(i => Norm(i.name).StartsWith(nq) || (nq.StartsWith(Norm(i.name)) && Norm(i.name).Length >= 4));
+                if (close.id != null) return close.id;
+            }
+            return null; // لا نخاطر بصورة لعبة خاطئة
+        }
+        catch { return null; }
+    }
+}
