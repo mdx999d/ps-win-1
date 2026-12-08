@@ -46,4 +46,4 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 ```
 
 ## نشر إصدار جديد
-أي tag يبدأ بـ `v` (مثل `v1.2.0`) يبني البرنامج تلقائياً عبر GitHub Actions وينشر `PSWin.zip` في Releases.
+من صفحة **Releases** اضغط **Draft a new release**، اكتب tag جديد مثل `v1.2.0`، واضغط **Publish release**. GitHub Actions يبني البرنامج تلقائياً ويضيف `PSWin.zip` للإصدار خلال دقائق.

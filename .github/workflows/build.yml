@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -35,4 +37,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: PSWin.zip
-          generate_release_notes: true
