@@ -19,6 +19,7 @@ static class Program
         };
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("مهمة خلفية", e.Exception); e.SetObserved(); };
 
+        Unblock();
         FromStartup = args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         using var mutex = new Mutex(true, "GameLauncher_SingleInstance_7f3a", out bool first);
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "PSWin_ShowWindow_7f3a");
@@ -46,6 +47,18 @@ static class Program
             Log.Error("فشل تشغيل الواجهة", e);
             Ui.Error("تعذّر تشغيل البرنامج:\n" + e.Message + "\n\nالتفاصيل في:\n" + Log.File);
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool DeleteFileW(string path);
+
+    /// <summary>
+    /// ويندوز يعلّم الملفات المحمّلة من الإنترنت ويطلع تحذير «Unknown Publisher» كل مرة.
+    /// بعد ما توافق أول مرة، نشيل العلامة عن البرنامج عشان ما يرجع التحذير (وما يطلع وقت التشغيل مع الويندوز).
+    /// </summary>
+    static void Unblock()
+    {
+        try { if (Environment.ProcessPath is { } exe) DeleteFileW(exe + ":Zone.Identifier"); } catch { }
     }
 
     // نفس الخطأ لو تكرر بسرعة (مثلاً داخل مؤقّت) ما نغرق المستخدم برسائل

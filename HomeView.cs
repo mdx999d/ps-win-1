@@ -24,7 +24,16 @@ public class HomeView : Control
     readonly System.Windows.Forms.Timer anim = new() { Interval = 15 };
     float scrollX, libScrollY, libTargetY, fade;
     float[] tileT = Array.Empty<float>();
-    string? lastBgKey;
+    string? lastBgKey, lastBgSrc;
+    // حركات التنقّل: تلاشي الخلفية، انزلاق معلومات اللعبة، وانتقال الرئيسية ⇄ المكتبة (من 0 إلى 1)
+    float bgT = 1, infoT = 1, modeT = 1;
+    Bitmap? prevBg;
+    long lastFrame;
+    int modeOff;
+    public bool Animations = true;
+
+    static float Ease(float t) => 1 - (1 - t) * (1 - t) * (1 - t);
+    void Kick(ref float t) { t = Animations ? 0 : 1; lastFrame = 0; StartAnim(); }
 
     // --- hit regions
     record Hit(Rectangle R, string Id, Action? Click, Action? Double = null, Action<Point>? Right = null, string? Tip = null);
@@ -84,6 +93,7 @@ public class HomeView : Control
         i = Math.Clamp(i, 0, Items.Count - 1);
         if (i == Sel) return;
         Sel = i;
+        Kick(ref infoT);
         if (ensureVisible && Mode == ViewMode.Library) EnsureVisibleLib();
         StartAnim();
         Invalidate();
@@ -91,6 +101,7 @@ public class HomeView : Control
 
     public void SetMode(ViewMode m)
     {
+        if (m != Mode && m is ViewMode.Home or ViewMode.Library) { Kick(ref modeT); Kick(ref infoT); }
         Mode = m;
         if (m == ViewMode.Library) EnsureVisibleLib();
         Invalidate();
@@ -104,21 +115,36 @@ public class HomeView : Control
         bool moving = false;
         float Lerp(float a, float b, float k) => Math.Abs(b - a) < 0.5f ? b : a + (b - a) * k;
 
+        long now = Environment.TickCount64;
+        float dt = lastFrame == 0 ? 16 : Math.Min(60, now - lastFrame);
+        lastFrame = now;
+        bool Step(ref float t, float ms)
+        {
+            if (t >= 1) return false;
+            t = Animations ? Math.Min(1, t + dt / ms) : 1;
+            return t < 1;
+        }
+        moving |= Step(ref bgT, 380);
+        moving |= Step(ref infoT, 300);
+        moving |= Step(ref modeT, 320);
+        if (bgT >= 1 && prevBg != null) { prevBg.Dispose(); prevBg = null; }
+
         var tx = TargetScrollX();
-        if (Math.Abs(scrollX - tx) > 0.5f) { scrollX = Lerp(scrollX, tx, 0.22f); moving = true; } else scrollX = tx;
+        float k = Animations ? 0.22f : 1f;
+        if (Math.Abs(scrollX - tx) > 0.5f) { scrollX = Lerp(scrollX, tx, k); moving = true; } else scrollX = tx;
 
         for (int i = 0; i < tileT.Length; i++)
         {
             float t = i == Sel ? 1 : 0;
-            if (Math.Abs(tileT[i] - t) > 0.01f) { tileT[i] += (t - tileT[i]) * 0.25f; moving = true; }
+            if (Math.Abs(tileT[i] - t) > 0.01f) { tileT[i] += (t - tileT[i]) * (Animations ? 0.25f : 1f); moving = true; }
             else tileT[i] = t;
         }
-        if (Math.Abs(libScrollY - libTargetY) > 0.5f) { libScrollY = Lerp(libScrollY, libTargetY, 0.25f); moving = true; }
+        if (Math.Abs(libScrollY - libTargetY) > 0.5f) { libScrollY = Lerp(libScrollY, libTargetY, Animations ? 0.25f : 1f); moving = true; }
         else libScrollY = libTargetY;
         if (fade > 0.01f) { fade *= 0.82f; moving = true; } else fade = 0;
 
         Invalidate();
-        if (!moving) anim.Stop();
+        if (!moving) { anim.Stop(); lastFrame = 0; }
     }
 
     // ================================================================ layout metrics
@@ -145,7 +171,7 @@ public class HomeView : Control
         int total = cols * LW + (cols - 1) * LGap;
         int left = (Width - total) / 2;
         int x = left + (cols - 1 - col) * (LW + LGap);
-        int y = GridTop + LGap + row * LRowH - (int)libScrollY;
+        int y = GridTop + LGap + row * LRowH - (int)libScrollY + modeOff;
         return new Rectangle(x, y, LW, LH);
     }
 
@@ -285,9 +311,21 @@ public class HomeView : Control
         else if (g != null && File.Exists(g.Cover)) { src = g.Cover; blur = true; }
         key = $"{src}|{Width}|{Height}|{blur}";
         if (key == lastBgKey && bgBmp != null) return bgBmp;
-        if (lastBgKey != null) fade = 0.6f;
+        if (lastBgKey != null && src != lastBgSrc && bgBmp != null && Animations)
+        {
+            // تلاشي ناعم من خلفية اللعبة السابقة للجديدة
+            prevBg?.Dispose();
+            prevBg = bgBmp;
+            bgT = 0;
+            lastFrame = 0;
+        }
+        else
+        {
+            if (lastBgKey != null && src != lastBgSrc && Animations) fade = 0.6f;
+            bgBmp?.Dispose();
+        }
         lastBgKey = key;
-        bgBmp?.Dispose();
+        lastBgSrc = src;
         bgBmp = null;
         if (src == null || Width < 10 || Height < 10) { StartAnim(); return null; }
         try
@@ -318,6 +356,18 @@ public class HomeView : Control
         return bgBmp;
     }
 
+    /// <summary>رسم صورة بشفافية (للتلاشي).</summary>
+    static void DrawAlpha(Graphics g, Image img, Rectangle r, float alpha)
+    {
+        if (alpha <= 0.01f) return;
+        using var ia = new ImageAttributes();
+        ia.SetColorMatrix(new ColorMatrix { Matrix33 = Math.Clamp(alpha, 0, 1) });
+        var im = g.InterpolationMode;
+        if (r.Width == img.Width && r.Height == img.Height) g.InterpolationMode = InterpolationMode.NearestNeighbor;   // أسرع بدون فرق بالشكل
+        g.DrawImage(img, r, 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
+        g.InterpolationMode = im;
+    }
+
     /// <summary>رسم صورة تملأ المستطيل مع القص (focusY = موضع القص العمودي).</summary>
     static void DrawFill(Graphics g, Image img, Rectangle r, float focusY)
     {
@@ -340,12 +390,20 @@ public class HomeView : Control
         // ---- الخلفية
         var cur = Current;
         var bg = Background(cur);
-        if (bg != null) g.DrawImageUnscaled(bg, 0, 0);
-        else
+        modeOff = (int)((1 - Ease(modeT)) * P(40));
+        float eb = Ease(bgT);
+        bool blending = prevBg != null && eb < 0.999f;
+        if (blending) g.DrawImageUnscaled(prevBg!, 0, 0);
+        else if (bg == null)
         {
             var c = cur != null ? Theme.Placeholders[cur.Name.Sum(ch => ch) % Theme.Placeholders.Length] : Theme.AccentDark;
             using var lg = new LinearGradientBrush(ClientRectangle, ControlPaint.Dark(c, 0.55f), Theme.Bg, 70f);
             g.FillRectangle(lg, ClientRectangle);
+        }
+        if (bg != null)
+        {
+            if (blending) DrawAlpha(g, bg, new Rectangle(0, 0, bg.Width, bg.Height), eb);
+            else g.DrawImageUnscaled(bg, 0, 0);
         }
 
         // طبقات التعتيم
@@ -392,7 +450,7 @@ public class HomeView : Control
             TextRenderer.DrawText(g, label, f, r, on ? Color.White : (hoverId == id ? Theme.Text : Theme.Muted),
                 TextFormatFlags.VerticalCenter | Rtl);
             if (on)
-                using (var b = new SolidBrush(Color.White))
+                using (var b = new SolidBrush(Theme.Hi))
                     g.FillRectangle(b, r.X + P(4), r.Bottom, r.Width - P(8), P(3));
             var m = mode;
             hits.Add(new Hit(r, id, () => app.SetMode(m)));
@@ -463,10 +521,10 @@ public class HomeView : Control
             bool on = ActiveChip == key, hov = hoverId == "chip" + key;
             using (var p = Theme.Round(r, h / 2f))
             {
-                using var b = new SolidBrush(on ? Color.White : Color.FromArgb(hov ? 80 : 45, 255, 255, 255));
+                using var b = new SolidBrush(on ? Theme.Hi : Color.FromArgb(hov ? 80 : 45, 255, 255, 255));
                 g.FillPath(b, p);
             }
-            TextRenderer.DrawText(g, label, fChip, r, on ? Color.Black : Color.White,
+            TextRenderer.DrawText(g, label, fChip, r, on ? Theme.HiText : Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             var k = key;
             hits.Add(new Hit(r, "chip" + key, () => app.SetChip(k)));
@@ -512,7 +570,7 @@ public class HomeView : Control
         var label = "ابحث عن ألعابي";
         var bw = P(240);
         var br = new Rectangle((Width - bw) / 2, r.Bottom + P(56), bw, P(54));
-        DrawPill(g, br, IcoSync + "  ", label, Color.White, Color.Black, hoverId == "emptyImport");
+        DrawPill(g, br, IcoSync + "  ", label, Theme.Hi, Theme.HiText, hoverId == "emptyImport");
         hits.Add(new Hit(br, "emptyImport", app.ImportAll));
     }
 
@@ -521,7 +579,7 @@ public class HomeView : Control
         using (var p = Theme.Round(r, r.Height / 2f))
         using (var b = new SolidBrush(hov ? ControlPaint.Light(bg, 0.3f) : bg))
             g.FillPath(b, p);
-        if (hov && bg == Color.White)
+        if (hov && bg == Theme.Hi)
             using (var p = Theme.Round(Rectangle.Inflate(r, P(3), P(3)), (r.Height + P(6)) / 2f))
             using (var pen = new Pen(Color.FromArgb(120, 255, 255, 255), P(2)))
                 g.DrawPath(pen, p);
@@ -546,7 +604,7 @@ public class HomeView : Control
     // ---------------------------------------------------------------- Home (PS style)
     void DrawHome(Graphics g)
     {
-        int top = TilesTop;
+        int top = TilesTop + modeOff;
         float x = Width - MarginR + scrollX;   // الحافة اليمنى للبلاطة الأولى
         for (int i = 0; i < Items.Count; i++)
         {
@@ -566,7 +624,8 @@ public class HomeView : Control
         if (game == null) return;
 
         // اسم اللعبة تحت البلاطة المحددة
-        int infoTop = top + Big * 3 / 2 + P(16);
+        float ei = Ease(infoT);
+        int infoTop = top + Big * 3 / 2 + P(16) + (int)((1 - ei) * P(30));   // معلومات اللعبة تنزلق لمكانها
         int maxTitleW = Math.Min(P(640), Width - MarginR - P(60));
         var tr = new Rectangle(Width - MarginR - maxTitleW, infoTop, maxTitleW, 0);
 
@@ -578,7 +637,7 @@ public class HomeView : Control
             float k = Math.Min(Math.Min((float)P(420) / logo.Width, (float)Math.Min(P(150), availH) / logo.Height), 1.5f * S);
             int lw = (int)(logo.Width * k), lh = (int)(logo.Height * k);
             var lr = new Rectangle(Width - MarginR - lw, infoTop + P(10), lw, lh);
-            g.DrawImage(logo, lr);
+            if (ei < 0.999f) DrawAlpha(g, logo, lr, ei); else g.DrawImage(logo, lr);
             y = lr.Bottom + P(18);
         }
         else
@@ -605,7 +664,7 @@ public class HomeView : Control
         bool running = app.IsRunning(game.Id);
         var pr = new Rectangle(Width - MarginR - P(200), y, P(200), P(54));
         if (running) DrawPill(g, pr, IcoPlay, "تعمل الآن", Theme.Green, Color.White, hoverId == "play");
-        else DrawPill(g, pr, IcoPlay, "تشغيل", Color.White, Color.Black, hoverId == "play");
+        else DrawPill(g, pr, IcoPlay, "تشغيل", Theme.Hi, Theme.HiText, hoverId == "play");
         hits.Add(new Hit(pr, "play", () => app.Play(game)));
 
         var mr = new Rectangle(pr.X - P(16) - P(54), y, P(54), P(54));
@@ -644,7 +703,7 @@ public class HomeView : Control
 
         if (t > 0.05f)
         {
-            using var pen = new Pen(Color.FromArgb((int)(255 * t), 255, 255, 255), P(3));
+            using var pen = new Pen(Color.FromArgb((int)(255 * t), Theme.Hi), P(3));
             using var op = Theme.Round(Rectangle.Inflate(r, P(4), P(4)), rad + P(4));
             g.DrawPath(pen, op);
         }
@@ -661,14 +720,23 @@ public class HomeView : Control
         var iconPath = Util.IsExe(game.Target) ? game.Target : game.IconPath;
         int isz = Math.Min(iconSize, P(96));
         var icon = Images.FileIcon(iconPath, Math.Min(256, Math.Max(48, P(96))));
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
         if (icon != null)
-            g.DrawImage(icon, new Rectangle(r.X + (r.Width - isz) / 2, r.Y + (r.Height - isz) / 2, isz, isz));
+        {
+            int iy = r.Y + (r.Height - isz) / 2 - P(10);
+            g.DrawImage(icon, new Rectangle(r.X + (r.Width - isz) / 2, iy, isz, isz));
+            if (r.Width > P(100))
+                TextRenderer.DrawText(g, game.Name, fSmall, new Rectangle(r.X + P(6), iy + isz + P(8), r.Width - P(12), P(36)), Color.White, flags);
+        }
         else
         {
-            var initials = string.Concat(game.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => char.ToUpperInvariant(w[0])));
-            using var f = Theme.F(Math.Max(10, r.Width / S / 4.2f), FontStyle.Bold);
-            TextRenderer.DrawText(g, initials == "" ? "?" : initials, f, r, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            // بدل أيقونة ويندوز العامة: اسم اللعبة بخط كبير
+            using var f = Theme.F(Math.Clamp(r.Width / S / 7.5f, 9, 22), FontStyle.Bold);
+            var tr = new Rectangle(r.X + P(8), r.Y, r.Width - P(16), r.Height);
+            var sz = TextRenderer.MeasureText(g, game.Name, f, new Size(tr.Width, r.Height), flags);
+            tr = new Rectangle(tr.X, r.Y + (r.Height - Math.Min(sz.Height, r.Height)) / 2, tr.Width, Math.Min(sz.Height, r.Height));
+            TextRenderer.DrawText(g, game.Name, f, new Rectangle(tr.X + 1, tr.Y + 2, tr.Width, tr.Height), Color.FromArgb(90, 0, 0, 0), flags);
+            TextRenderer.DrawText(g, game.Name, f, tr, Color.White, flags);
         }
     }
 
@@ -718,7 +786,7 @@ public class HomeView : Control
             if (sel)
             {
                 using var op = Theme.Round(Rectangle.Inflate(r, P(4), P(4)), P(13));
-                using var pen = new Pen(Color.White, P(3));
+                using var pen = new Pen(Theme.Hi, P(3));
                 g.DrawPath(pen, op);
             }
             if (game.Favorite)
