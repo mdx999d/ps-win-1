@@ -740,7 +740,7 @@ public class MainForm : Form
                     try { changed = await Art.Fetch(g); } catch { changed = false; g.ArtTried = true; }
                     if (changed)
                     {
-                        Lib.Save();
+                        if (i % 10 == 0) Lib.Save();   // الحفظ كل 10 ألعاب بدل كل لعبة (أخف على الجهاز)
                         view.Invalidate();
                     }
                     await Task.Delay(250);

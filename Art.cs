@@ -110,7 +110,7 @@ public static class Art
         {
             var input = $"{{\"ids\":[{{\"appid\":{id}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"US\",\"steam_realm\":1}},\"data_request\":{{\"include_assets\":true}}}}";
             var json = await Http.GetStringAsync(
-                "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + Uri.EscapeDataString(input));
+                "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + Uri.EscapeDataString(input)).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var item = doc.RootElement.GetProperty("response").GetProperty("store_items")[0];
             if (!item.TryGetProperty("assets", out var a)) return res;
@@ -144,11 +144,12 @@ public static class Art
         if (string.IsNullOrEmpty(url)) return null;
         try
         {
-            using var resp = await Http.GetAsync(url);
+            // كل الشغل الثقيل هنا (التحميل وفحص الصورة والحفظ) بعيد عن واجهة البرنامج
+            using var resp = await Http.GetAsync(url).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             var type = resp.Content.Headers.ContentType?.MediaType ?? "";
             if (!type.StartsWith("image")) return null;
-            var bytes = await resp.Content.ReadAsByteArrayAsync();
+            var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
             if (bytes.Length < 2000) return null;
             // نتأكد إن الصورة سليمة قبل نحفظها (صورة ناقصة أو خربانة تسبب مشاكل في العرض)
             try { using var ms = new MemoryStream(bytes); using var img = Image.FromStream(ms, false, true); }
@@ -156,7 +157,7 @@ public static class Art
             var ext = type.Contains("png") ? ".png" : ".jpg";
             var path = Path.Combine(Dir, $"{id}_{kind}{ext}");
             var tmp = path + ".tmp";
-            await File.WriteAllBytesAsync(tmp, bytes);
+            await File.WriteAllBytesAsync(tmp, bytes).ConfigureAwait(false);
             File.Move(tmp, path, true);
             foreach (var old in new[] { ".png", ".jpg" })
             {
@@ -180,7 +181,7 @@ public static class Art
         try
         {
             var json = await Http.GetStringAsync(
-                $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(q)}&l=english&cc=US");
+                $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(q)}&l=english&cc=US").ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var items = doc.RootElement.GetProperty("items").EnumerateArray()
                 .Select(i => (id: i.GetProperty("id").ToString(), name: i.GetProperty("name").GetString() ?? "")).ToList();

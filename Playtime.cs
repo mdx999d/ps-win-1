@@ -63,17 +63,23 @@ public class PlayTracker
         busy = true;
         try
         {
-            var dirs = app.Lib.Games.Select(g => (g.Id, dir: GameDir(g))).Where(x => x.dir != null).ToList();
-            var paths = await Task.Run(RunningPaths);
+            // فحص المجلدات والعمليات كله في الخلفية عشان ما يقطّع الواجهة كل 5 ثواني
+            var games = app.Lib.Games.Select(g => (g.Id, g.WorkDir, g.Target, g.Source)).ToList();
+            var running = await Task.Run(() =>
+            {
+                var paths = RunningPaths();
+                var set = new HashSet<string>();
+                foreach (var (id, workDir, target, source) in games)
+                {
+                    var dir = GameDir(new Game { WorkDir = workDir, Target = target, Source = source });
+                    if (dir != null && paths.Any(p => p.StartsWith(dir, StringComparison.OrdinalIgnoreCase))) set.Add(id);
+                }
+                return set;
+            });
             if (app.IsDisposed) return;
             var now = DateTime.Now;
             double delta = Math.Min(15, (now - lastTick).TotalSeconds);
             lastTick = now;
-
-            var running = new HashSet<string>();
-            foreach (var (id, dir) in dirs)
-                if (paths.Any(p => p.StartsWith(dir!, StringComparison.OrdinalIgnoreCase)))
-                    running.Add(id);
 
             bool changed = false;
             foreach (var id in running)

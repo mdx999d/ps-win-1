@@ -167,13 +167,45 @@ public static class Images
     public static void Forget(string? path)
     {
         if (string.IsNullOrEmpty(path)) return;
+        lock (Stamps) Stamps.Remove(path);
         Covers.RemoveWhere(k => k.StartsWith(path + "|"));
+    }
+
+    // نتذكّر هل الملف موجود ووقت تعديله لثواني، بدل ما نسأل القرص عن كل صورة في كل إطار
+    static readonly Dictionary<string, (long ticks, long at)> Stamps = new();
+
+    /// <summary>وقت آخر تعديل للملف (0 = غير موجود).</summary>
+    public static long Stamp(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return 0;
+        long now = Environment.TickCount64;
+        lock (Stamps)
+            if (Stamps.TryGetValue(path, out var st) && now - st.at < 3000) return st.ticks;
+        long t;
+        try { t = File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0; } catch { t = 0; }
+        lock (Stamps) Stamps[path] = (t, now);
+        return t;
+    }
+
+    public static bool Exists(string? path) => Stamp(path) != 0;
+
+    /// <summary>يجهّز صور البلاطات في الخلفية قبل ما تحتاجها الواجهة (عشان ما يقطّع التنقّل).</summary>
+    public static void Prefetch(IEnumerable<(string path, int w, int h)> tiles, IEnumerable<string> logos)
+    {
+        var t = tiles.ToList();
+        var l = logos.ToList();
+        Task.Run(() =>
+        {
+            foreach (var (path, w, h) in t) try { Tile(path, w, h); } catch { }
+            foreach (var p in l) try { Cover(p, 0, 0, keepAspect: true); } catch { }
+        });
     }
 
     public static Bitmap? Cover(string path, int w, int h, bool keepAspect = false)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-        var key = $"{path}|{w}|{h}|{keepAspect}|{File.GetLastWriteTimeUtc(path).Ticks}";
+        var stamp = Stamp(path);
+        if (stamp == 0) return null;
+        var key = $"{path}|{w}|{h}|{keepAspect}|{stamp}";
         if (Covers.TryGetValue(key, out var bmp)) return bmp;
         try
         {
@@ -207,8 +239,10 @@ public static class Images
     /// </summary>
     public static Bitmap? Tile(string path, int w, int h)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || w < 2 || h < 2) return null;
-        var key = $"{path}|tile|{w}|{h}|{File.GetLastWriteTimeUtc(path).Ticks}";
+        if (w < 2 || h < 2) return null;
+        var stamp = Stamp(path);
+        if (stamp == 0) return null;
+        var key = $"{path}|tile|{w}|{h}|{stamp}";
         if (Covers.TryGetValue(key, out var bmp)) return bmp;
         try
         {
@@ -359,7 +393,14 @@ class BitmapCache
         try { return b == null ? 0 : (long)b.Width * b.Height * 4; } catch { return 0; }
     }
 
+    readonly object gate = new();
+
     public bool TryGetValue(string key, out Bitmap? bmp)
+    {
+        lock (gate) return TryGet(key, out bmp);
+    }
+
+    bool TryGet(string key, out Bitmap? bmp)
     {
         if (map.TryGetValue(key, out var e))
         {
@@ -375,17 +416,21 @@ class BitmapCache
     {
         set
         {
-            if (map.Remove(key, out var old)) Retire(old.bmp);
-            map[key] = (value, Environment.TickCount64);
-            bytes += Size(value);
-            Trim();
+            lock (gate)
+            {
+                if (map.Remove(key, out var old)) Retire(old.bmp);
+                map[key] = (value, Environment.TickCount64);
+                bytes += Size(value);
+                Trim();
+            }
         }
     }
 
     public void RemoveWhere(Func<string, bool> match)
     {
-        foreach (var k in map.Keys.Where(match).ToList())
-            if (map.Remove(k, out var e)) Retire(e.bmp);
+        lock (gate)
+            foreach (var k in map.Keys.Where(match).ToList())
+                if (map.Remove(k, out var e)) Retire(e.bmp);
     }
 
     void Retire(Bitmap? b)

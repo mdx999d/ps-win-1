@@ -22,12 +22,10 @@ public class HomeView : Control
 
     // --- animation state
     readonly System.Windows.Forms.Timer anim = new() { Interval = 15 };
-    float scrollX, libScrollY, libTargetY, fade;
+    float scrollX, libScrollY, libTargetY;
     float[] tileT = Array.Empty<float>();
-    string? lastBgKey, lastBgSrc;
     // حركات التنقّل: تلاشي الخلفية، انزلاق معلومات اللعبة، وانتقال الرئيسية ⇄ المكتبة (من 0 إلى 1)
     float bgT = 1, infoT = 1, modeT = 1;
-    Bitmap? prevBg;
     long lastFrame;
     int modeOff;
     public bool Animations = true;
@@ -67,6 +65,7 @@ public class HomeView : Control
                  ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Theme.Bg;
         anim.Tick += (_, _) => Animate();
+        Disposed += (_, _) => { layer?.Dispose(); prevLayer?.Dispose(); };
         var clock = new System.Windows.Forms.Timer { Interval = 15000 };
         clock.Tick += (_, _) => Invalidate(new Rectangle(0, 0, Width, P(64)));
         clock.Start();
@@ -84,7 +83,33 @@ public class HomeView : Control
         if (Sel >= 0) tileT[Sel] = 1;
         scrollX = TargetScrollX();
         ClampLibScroll(true);
+        Warm();
         Invalidate();
+    }
+
+    /// <summary>يجهّز صور الألعاب القريبة من التحديد في الخلفية، عشان التنقّل ما يوقف وهو يحمّلها.</summary>
+    void Warm()
+    {
+        if (Items.Count == 0 || Height < 10) return;
+        IEnumerable<int> range;
+        int tw, th;
+        if (Mode == ViewMode.Library)
+        {
+            int first = Math.Max(0, ((int)libTargetY / LRowH - 1) * LCols);
+            int count = ((Height - GridTop) / LRowH + 3) * LCols;
+            range = Enumerable.Range(first, Math.Min(count, Items.Count - first));
+            tw = LW; th = LH;
+        }
+        else
+        {
+            int a = Math.Max(0, Sel - 3), b = Math.Min(Items.Count - 1, Sel + 12);
+            range = Enumerable.Range(a, b - a + 1);
+            tw = Big; th = Big * 3 / 2;
+        }
+        var tiles = range.Select(i => (Items[i].Cover, tw, th)).ToList();
+        var logos = Enumerable.Range(Math.Max(0, Sel - 1), Math.Min(Items.Count, Sel + 3) - Math.Max(0, Sel - 1))
+            .Select(i => Items[i].Logo).Where(l => !string.IsNullOrEmpty(l)).ToList();
+        Images.Prefetch(tiles, logos);
     }
 
     public void SetSel(int i, bool ensureVisible = true)
@@ -94,6 +119,7 @@ public class HomeView : Control
         if (i == Sel) return;
         Sel = i;
         Kick(ref infoT);
+        Warm();
         if (ensureVisible && Mode == ViewMode.Library) EnsureVisibleLib();
         StartAnim();
         Invalidate();
@@ -104,6 +130,7 @@ public class HomeView : Control
         if (m != Mode && m is ViewMode.Home or ViewMode.Library) { Kick(ref modeT); Kick(ref infoT); }
         Mode = m;
         if (m == ViewMode.Library) EnsureVisibleLib();
+        Warm();
         Invalidate();
         Focus();
     }
@@ -127,7 +154,7 @@ public class HomeView : Control
         moving |= Step(ref bgT, 380);
         moving |= Step(ref infoT, 300);
         moving |= Step(ref modeT, 320);
-        if (bgT >= 1 && prevBg != null) { prevBg.Dispose(); prevBg = null; }
+        if (bgT >= 1 && prevLayer != null) { prevLayer.Dispose(); prevLayer = null; }
 
         var tx = TargetScrollX();
         float k = Animations ? 0.22f : 1f;
@@ -141,7 +168,6 @@ public class HomeView : Control
         }
         if (Math.Abs(libScrollY - libTargetY) > 0.5f) { libScrollY = Lerp(libScrollY, libTargetY, Animations ? 0.25f : 1f); moving = true; }
         else libScrollY = libTargetY;
-        if (fade > 0.01f) { fade *= 0.82f; moving = true; } else fade = 0;
 
         Invalidate();
         if (!moving) { anim.Stop(); lastFrame = 0; }
@@ -203,7 +229,6 @@ public class HomeView : Control
     {
         base.OnResize(e);
         ClampLibScroll(true);
-        lastBgKey = null;
     }
 
     // ================================================================ input
@@ -258,6 +283,7 @@ public class HomeView : Control
         {
             libTargetY -= e.Delta / 120f * P(120);
             ClampLibScroll();
+            Warm();
         }
     }
 
@@ -300,60 +326,151 @@ public class HomeView : Control
     }
 
     // ================================================================ background
-    Bitmap? bgBmp;
-
-    Bitmap? Background(Game? g)
+    // الخلفية (صورة اللعبة + طبقات التعتيم) تُرسم مرة وحدة في الخلفية بدون ما توقف الواجهة،
+    // وتُحفظ كصورة جاهزة نرسمها كل إطار بنسخة سريعة (GDI). قبل كانت تُرسم من الصفر 60 مرة بالثانية.
+    sealed class Layer : IDisposable
     {
-        string key;
+        public readonly Bitmap Bmp;
+        public readonly IntPtr HBmp;
+        public Layer(Bitmap b) { Bmp = b; try { HBmp = b.GetHbitmap(); } catch { HBmp = IntPtr.Zero; } }
+        public void Dispose() { if (HBmp != IntPtr.Zero) DeleteObject(HBmp); Bmp.Dispose(); }
+    }
+
+    Layer? layer, prevLayer;
+    string? layerKey, pendingKey;
+    string? layerSrc;
+    int layerGen;
+
+    void RequestBackground(Game? g)
+    {
+        if (Width < 10 || Height < 10) return;
         string? src = null;
         bool blur = false;
-        if (g != null && File.Exists(g.Hero)) { src = g.Hero; }
-        else if (g != null && File.Exists(g.Cover)) { src = g.Cover; blur = true; }
-        key = $"{src}|{Width}|{Height}|{blur}";
-        if (key == lastBgKey && bgBmp != null) return bgBmp;
-        if (lastBgKey != null && src != lastBgSrc && bgBmp != null && Animations)
+        if (g != null && Images.Exists(g.Hero)) src = g.Hero;
+        else if (g != null && Images.Exists(g.Cover)) { src = g.Cover; blur = true; }
+        var mode = Mode is ViewMode.Chat or ViewMode.Settings ? ViewMode.Chat : Mode;
+        var tint = g != null ? Theme.Placeholders[g.Name.Sum(ch => ch) % Theme.Placeholders.Length] : Theme.AccentDark;
+        var key = $"{src}|{Images.Stamp(src)}|{blur}|{Width}x{Height}|{mode}|{Theme.Current}|{(src == null ? tint.ToArgb() : 0)}";
+        if (key == layerKey || key == pendingKey) return;
+        pendingKey = key;
+        int gen = ++layerGen;
+        int w = Width, h = Height;
+        float s = S;
+        var bg = Theme.Bg;
+        Task.Run(() =>
         {
-            // تلاشي ناعم من خلفية اللعبة السابقة للجديدة
-            prevBg?.Dispose();
-            prevBg = bgBmp;
-            bgT = 0;
-            lastFrame = 0;
-        }
-        else
+            if (gen != layerGen) return;   // المستخدم انتقل للعبة ثانية قبل ما نبدأ
+            Layer? made = null;
+            try { made = new Layer(Compose(src, blur, w, h, mode, s, bg, tint)); }
+            catch (Exception e) { Log.Error("رسم الخلفية", e); }
+            try
+            {
+                if (made == null || IsDisposed || !IsHandleCreated) { made?.Dispose(); return; }
+                BeginInvoke(() => SetLayer(made, gen, key, src));
+            }
+            catch { made?.Dispose(); }
+        });
+    }
+
+    void SetLayer(Layer made, int gen, string key, string? src)
+    {
+        if (gen != layerGen || IsDisposed) { made.Dispose(); return; }
+        bool sameScene = layer != null && src == layerSrc && layerKey?.Split('|')[4] == key.Split('|')[4];
+        prevLayer?.Dispose();
+        prevLayer = null;
+        if (Animations && !sameScene) { prevLayer = layer; bgT = 0; lastFrame = 0; StartAnim(); }   // تلاشي من القديمة للجديدة
+        else layer?.Dispose();
+        layer = made;
+        layerKey = key;
+        layerSrc = src;
+        pendingKey = null;
+        Invalidate();
+    }
+
+    /// <summary>يرسم الخلفية كاملة (الصورة + كل طبقات التعتيم) في صورة وحدة.</summary>
+    static Bitmap Compose(string? src, bool blur, int w, int h, ViewMode mode, float s, Color bg, Color tint)
+    {
+        int P(float v) => (int)Math.Round(v * s);
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        var all = new Rectangle(0, 0, w, h);
+        bool drawn = false;
+        if (src != null)
         {
-            if (lastBgKey != null && src != lastBgSrc && Animations) fade = 0.6f;
-            bgBmp?.Dispose();
+            try
+            {
+                using var ms = new MemoryStream(File.ReadAllBytes(src));
+                using var img = Image.FromStream(ms);
+                if (blur)
+                {
+                    int sw = Math.Max(8, w / 28), sh = Math.Max(8, h / 28);
+                    using var small = new Bitmap(sw, sh);
+                    using (var gs = Graphics.FromImage(small))
+                    {
+                        gs.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                        DrawFill(gs, img, new Rectangle(0, 0, sw, sh), 0.3f);
+                    }
+                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    g.DrawImage(small, new Rectangle(-P(20), -P(20), w + P(40), h + P(40)));
+                }
+                else DrawFill(g, img, all, 0.25f);
+                drawn = true;
+            }
+            catch { }
         }
-        lastBgKey = key;
-        lastBgSrc = src;
-        bgBmp = null;
-        if (src == null || Width < 10 || Height < 10) { StartAnim(); return null; }
+        if (!drawn)
+            using (var lg = new LinearGradientBrush(all, ControlPaint.Dark(tint, 0.55f), bg, 70f))
+                g.FillRectangle(lg, all);
+
+        // طبقات التعتيم
+        using (var dim = new SolidBrush(Color.FromArgb(mode == ViewMode.Home ? 55 : mode == ViewMode.Library ? 185 : 225, 8, 10, 14)))
+            g.FillRectangle(dim, all);
+        if (mode == ViewMode.Home)
+        {
+            var top = new Rectangle(0, 0, w, P(230));
+            using (var lg = new LinearGradientBrush(top, Color.FromArgb(215, 10, 12, 16), Color.FromArgb(0, 10, 12, 16), 90f))
+                g.FillRectangle(lg, top);
+            var bot = new Rectangle(0, h * 2 / 5, w, h - h * 2 / 5 + 1);
+            using (var lg = new LinearGradientBrush(bot, Color.FromArgb(0, bg), Color.FromArgb(245, bg), 90f))
+                g.FillRectangle(lg, bot);
+            var side = new Rectangle(w / 3, 0, w - w / 3 + 1, h);
+            using (var lg = new LinearGradientBrush(side, Color.FromArgb(0, 0, 0, 0), Color.FromArgb(150, 0, 0, 0), 0f))
+                g.FillRectangle(lg, side);
+        }
+        return bmp;
+    }
+
+    // ---- رسم سريع بـ GDI (أسرع بكثير من GDI+ للصور الكبيرة)
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
+    [System.Runtime.InteropServices.DllImport("msimg32.dll")] static extern bool AlphaBlend(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, int blend);
+
+    /// <summary>يرسم طبقة الخلفية؛ alpha أقل من 1 = تلاشي فوق اللي تحتها.</summary>
+    static void Blit(Graphics g, Layer l, float alpha)
+    {
+        if (l.HBmp == IntPtr.Zero)
+        {
+            if (alpha >= 0.999f) g.DrawImageUnscaled(l.Bmp, 0, 0);
+            else DrawAlpha(g, l.Bmp, new Rectangle(0, 0, l.Bmp.Width, l.Bmp.Height), alpha);
+            return;
+        }
+        var hdc = g.GetHdc();
         try
         {
-            using var ms = new MemoryStream(File.ReadAllBytes(src));
-            using var img = Image.FromStream(ms);
-            var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-            using var g2 = Graphics.FromImage(bmp);
-            g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g2.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            if (blur)
-            {
-                int sw = Math.Max(8, Width / 28), sh = Math.Max(8, Height / 28);
-                using var small = new Bitmap(sw, sh);
-                using (var gs = Graphics.FromImage(small))
-                {
-                    gs.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                    DrawFill(gs, img, new Rectangle(0, 0, sw, sh), 0.3f);
-                }
-                g2.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g2.DrawImage(small, new Rectangle(-P(20), -P(20), Width + P(40), Height + P(40)));
-            }
-            else DrawFill(g2, img, new Rectangle(0, 0, Width, Height), 0.25f);
-            bgBmp = bmp;
+            var mem = CreateCompatibleDC(hdc);
+            var old = SelectObject(mem, l.HBmp);
+            int w = l.Bmp.Width, h = l.Bmp.Height;
+            if (alpha >= 0.999f) BitBlt(hdc, 0, 0, w, h, mem, 0, 0, 0x00CC0020 /* SRCCOPY */);
+            else AlphaBlend(hdc, 0, 0, w, h, mem, 0, 0, w, h, (int)(Math.Clamp(alpha, 0, 1) * 255) << 16);   // AC_SRC_OVER, ثابت الشفافية
+            SelectObject(mem, old);
+            DeleteDC(mem);
         }
-        catch { bgBmp = null; }
-        StartAnim();
-        return bgBmp;
+        finally { g.ReleaseHdc(hdc); }
     }
 
     /// <summary>رسم صورة بشفافية (للتلاشي).</summary>
@@ -387,43 +504,20 @@ public class HomeView : Control
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-        // ---- الخلفية
+        // ---- الخلفية (جاهزة مسبقاً)
         var cur = Current;
-        var bg = Background(cur);
+        RequestBackground(cur);
         modeOff = (int)((1 - Ease(modeT)) * P(40));
         float eb = Ease(bgT);
-        bool blending = prevBg != null && eb < 0.999f;
-        if (blending) g.DrawImageUnscaled(prevBg!, 0, 0);
-        else if (bg == null)
+        bool blending = prevLayer != null && eb < 0.999f;
+        if (layer == null && !blending) g.Clear(Theme.Bg);
+        else
         {
-            var c = cur != null ? Theme.Placeholders[cur.Name.Sum(ch => ch) % Theme.Placeholders.Length] : Theme.AccentDark;
-            using var lg = new LinearGradientBrush(ClientRectangle, ControlPaint.Dark(c, 0.55f), Theme.Bg, 70f);
-            g.FillRectangle(lg, ClientRectangle);
+            if (blending) Blit(g, prevLayer!, 1);
+            if (layer != null) Blit(g, layer, blending ? eb : 1);
         }
-        if (bg != null)
-        {
-            if (blending) DrawAlpha(g, bg, new Rectangle(0, 0, bg.Width, bg.Height), eb);
-            else g.DrawImageUnscaled(bg, 0, 0);
-        }
-
-        // طبقات التعتيم
-        using (var dim = new SolidBrush(Color.FromArgb(Mode == ViewMode.Home ? 55 : Mode == ViewMode.Library ? 185 : 225, 8, 10, 14)))
-            g.FillRectangle(dim, ClientRectangle);
-        if (Mode == ViewMode.Home)
-        {
-            var top = new Rectangle(0, 0, Width, P(230));
-            using (var lg = new LinearGradientBrush(top, Color.FromArgb(215, 10, 12, 16), Color.FromArgb(0, 10, 12, 16), 90f))
-                g.FillRectangle(lg, top);
-            var bot = new Rectangle(0, Height * 2 / 5, Width, Height - Height * 2 / 5 + 1);
-            using (var lg = new LinearGradientBrush(bot, Color.FromArgb(0, Theme.Bg), Color.FromArgb(245, Theme.Bg), 90f))
-                g.FillRectangle(lg, bot);
-            var side = new Rectangle(Width / 3, 0, Width - Width / 3 + 1, Height);
-            using (var lg = new LinearGradientBrush(side, Color.FromArgb(0, 0, 0, 0), Color.FromArgb(150, 0, 0, 0), 0f))
-                g.FillRectangle(lg, side);
-        }
-        if (fade > 0)
-            using (var fb = new SolidBrush(Color.FromArgb((int)(fade * 255), Theme.Bg)))
-                g.FillRectangle(fb, ClientRectangle);
+        bool animating = anim.Enabled;
+        if (animating) g.InterpolationMode = InterpolationMode.Bilinear;   // أخف وقت الحركة
 
         DrawTopBar(g);
         if (Mode is ViewMode.Chat or ViewMode.Settings) return;
