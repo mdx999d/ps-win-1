@@ -4,7 +4,7 @@ using System.Drawing.Text;
 
 namespace GameLauncher;
 
-public enum ViewMode { Home, Library, Chat, Settings }
+public enum ViewMode { Home, Library, Stats, Chat, Settings }
 
 /// <summary>
 /// الواجهة الرئيسية بأسلوب البلايستيشن: خلفية كبيرة للعبة المحددة، صف أيقونات،
@@ -54,6 +54,10 @@ public class HomeView : Control
     readonly Font fBig = Theme.F(28, FontStyle.Bold);
     readonly Font fIcon = new("Segoe MDL2 Assets", 14);
     readonly Font fIconBig = new("Segoe MDL2 Assets", 17);
+    readonly Font fIconTab = new("Segoe MDL2 Assets", 15);
+    readonly Font fStatV = Theme.F(15, FontStyle.Bold);
+    readonly Font fStatL = Theme.F(9);
+    readonly Font fH1 = Theme.F(24, FontStyle.Bold);
 
     const string IcoSearch = "", IcoAdd = "", IcoSync = "", IcoFolder = "",
         IcoMore = "", IcoPlay = "", IcoStar = "", IcoStarFill = "", IcoPad = "";
@@ -118,6 +122,7 @@ public class HomeView : Control
         i = Math.Clamp(i, 0, Items.Count - 1);
         if (i == Sel) return;
         Sel = i;
+        Sound.Nav();
         Kick(ref infoT);
         Warm();
         if (ensureVisible && Mode == ViewMode.Library) EnsureVisibleLib();
@@ -125,9 +130,9 @@ public class HomeView : Control
         Invalidate();
     }
 
-    public void SetMode(ViewMode m)
+    public void SetMode(ViewMode m, ViewMode? from = null)
     {
-        if (m != Mode && m is ViewMode.Home or ViewMode.Library) { Kick(ref modeT); Kick(ref infoT); }
+        if (m != (from ?? Mode) && m is ViewMode.Home or ViewMode.Library or ViewMode.Stats) { Kick(ref modeT); Kick(ref infoT); }
         Mode = m;
         if (m == ViewMode.Library) EnsureVisibleLib();
         Warm();
@@ -237,7 +242,7 @@ public class HomeView : Control
 
     public void Nav(int dx, int dy)
     {
-        if (Items.Count == 0 || Mode is ViewMode.Chat or ViewMode.Settings) return;
+        if (Items.Count == 0 || Mode is ViewMode.Chat or ViewMode.Settings or ViewMode.Stats) return;
         if (Mode == ViewMode.Home)
         {
             if (dy > 0 && dx == 0) return;
@@ -260,9 +265,9 @@ public class HomeView : Control
             case Keys.Down: Nav(0, +1); break;
             case Keys.Home: SetSel(0); break;
             case Keys.End: SetSel(Items.Count - 1); break;
-            case Keys.Enter: case Keys.Space: if (Current != null) app.Play(Current); break;
+            case Keys.Enter: case Keys.Space: if (Current != null && Mode != ViewMode.Stats) app.Play(Current); break;
             case Keys.Tab: app.SwitchMode(); break;
-            case Keys.Escape: if (Mode == ViewMode.Library) app.SetMode(ViewMode.Home); break;
+            case Keys.Escape: if (Mode is ViewMode.Library or ViewMode.Stats) { Sound.Back(); app.SetMode(ViewMode.Home); } break;
             case Keys.Apps:
                 if (Current != null) app.ShowGameMenu(Current, PointToScreen(new Point(Width / 2, Height / 2)));
                 break;
@@ -274,7 +279,7 @@ public class HomeView : Control
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (Mode is ViewMode.Chat or ViewMode.Settings) return;
+        if (Mode is ViewMode.Chat or ViewMode.Settings or ViewMode.Stats) return;
         if (Mode == ViewMode.Home)
         {
             if (e.Y < TilesTop + Big * 3 / 2 + P(60)) Nav(e.Delta > 0 ? -1 : 1, 0);
@@ -332,7 +337,8 @@ public class HomeView : Control
     {
         public readonly Bitmap Bmp;
         public readonly IntPtr HBmp;
-        public Layer(Bitmap b) { Bmp = b; try { HBmp = b.GetHbitmap(); } catch { HBmp = IntPtr.Zero; } }
+        public Color Tint;   // أبرز لون في صورة اللعبة (للثيم التلقائي)
+        public Layer(Bitmap b, Color tint) { Bmp = b; Tint = tint; try { HBmp = b.GetHbitmap(); } catch { HBmp = IntPtr.Zero; } }
         public void Dispose() { if (HBmp != IntPtr.Zero) DeleteObject(HBmp); Bmp.Dispose(); }
     }
 
@@ -361,7 +367,7 @@ public class HomeView : Control
         {
             if (gen != layerGen) return;   // المستخدم انتقل للعبة ثانية قبل ما نبدأ
             Layer? made = null;
-            try { made = new Layer(Compose(src, blur, w, h, mode, s, bg, tint)); }
+            try { var (bmp, vib) = Compose(src, blur, w, h, mode, s, bg, tint); made = new Layer(bmp, vib); }
             catch (Exception e) { Log.Error("رسم الخلفية", e); }
             try
             {
@@ -381,6 +387,7 @@ public class HomeView : Control
         if (Animations && !sameScene) { prevLayer = layer; bgT = 0; lastFrame = 0; StartAnim(); }   // تلاشي من القديمة للجديدة
         else layer?.Dispose();
         layer = made;
+        if (Theme.SetDynamic(made.Tint)) app.ThemeColorsChanged();
         layerKey = key;
         layerSrc = src;
         pendingKey = null;
@@ -388,7 +395,7 @@ public class HomeView : Control
     }
 
     /// <summary>يرسم الخلفية كاملة (الصورة + كل طبقات التعتيم) في صورة وحدة.</summary>
-    static Bitmap Compose(string? src, bool blur, int w, int h, ViewMode mode, float s, Color bg, Color tint)
+    static (Bitmap, Color) Compose(string? src, bool blur, int w, int h, ViewMode mode, float s, Color bg, Color tint)
     {
         int P(float v) => (int)Math.Round(v * s);
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
@@ -397,12 +404,14 @@ public class HomeView : Control
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         var all = new Rectangle(0, 0, w, h);
         bool drawn = false;
+        var vibrant = Color.Empty;
         if (src != null)
         {
             try
             {
                 using var ms = new MemoryStream(File.ReadAllBytes(src));
                 using var img = Image.FromStream(ms);
+                try { vibrant = Theme.Vibrant(img); } catch { }
                 if (blur)
                 {
                     int sw = Math.Max(8, w / 28), sh = Math.Max(8, h / 28);
@@ -439,7 +448,7 @@ public class HomeView : Control
             using (var lg = new LinearGradientBrush(side, Color.FromArgb(0, 0, 0, 0), Color.FromArgb(150, 0, 0, 0), 0f))
                 g.FillRectangle(lg, side);
         }
-        return bmp;
+        return (bmp, vibrant);
     }
 
     // ---- رسم سريع بـ GDI (أسرع بكثير من GDI+ للصور الكبيرة)
@@ -521,6 +530,7 @@ public class HomeView : Control
 
         DrawTopBar(g);
         if (Mode is ViewMode.Chat or ViewMode.Settings) return;
+        if (Mode == ViewMode.Stats) { DrawStats(g); return; }
         DrawChips(g);
 
         if (Items.Count == 0) { DrawEmpty(g); return; }
@@ -534,21 +544,39 @@ public class HomeView : Control
     {
         int y = P(14), h = P(40);
         int x = Width - MarginR;
-        foreach (var (mode, label) in new[] { (ViewMode.Home, "الرئيسية"), (ViewMode.Library, "المكتبة"), (ViewMode.Chat, "الدردشة"), (ViewMode.Settings, "الإعدادات") })
+        // التبويبات: أيقونات بدل الكلمات، واسمها يطلع لما تمرّ عليها
+        string? tipBelow = null;
+        Point tipAt = default;
+        foreach (var (mode, glyph, label) in new[]
+                 {
+                     (ViewMode.Home, "\uE80F", "الرئيسية"), (ViewMode.Library, "\uE8F1", "المكتبة"), (ViewMode.Stats, "", "الإحصائيات"),
+                     (ViewMode.Chat, "\uE8BD", "الدردشة"), (ViewMode.Settings, "\uE713", "الإعدادات"),
+                 })
         {
             bool on = Mode == mode;
-            var f = on ? fTab : fTabOff;
-            var sz = TextRenderer.MeasureText(g, label, f);
-            var r = new Rectangle(x - sz.Width, y, sz.Width, h);
             var id = "tab" + mode;
-            TextRenderer.DrawText(g, label, f, r, on ? Color.White : (hoverId == id ? Theme.Text : Theme.Muted),
-                TextFormatFlags.VerticalCenter | Rtl);
+            bool hov = hoverId == id;
+            int d = P(46);
+            var r = new Rectangle(x - d, y - P(3), d, d);
+            if (on || hov)
+                using (var b = new SolidBrush(on ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(38, 255, 255, 255)))
+                    g.FillEllipse(b, r);
+            var col = on ? Color.White : hov ? Theme.Text : Color.FromArgb(185, 225, 228, 236);
+            if (glyph == "") DrawBarsIcon(g, Rectangle.Inflate(r, -P(13), -P(13)), col);
+            else TextRenderer.DrawText(g, glyph, on ? fIconBig : fIconTab, r, col, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             if (on)
                 using (var b = new SolidBrush(Theme.Hi))
-                    g.FillRectangle(b, r.X + P(4), r.Bottom, r.Width - P(8), P(3));
+                using (var pth = Theme.Round(new RectangleF(r.X + d / 2f - P(9), r.Bottom + P(3), P(18), P(3)), P(1.5f)))
+                    g.FillPath(b, pth);
             var m = mode;
-            hits.Add(new Hit(r, id, () => app.SetMode(m)));
-            x -= sz.Width + P(30);
+            hits.Add(new Hit(r, id, () => app.SetMode(m), Tip: label));
+            if (hov) { tipBelow = label; tipAt = new Point(r.X + d / 2, r.Bottom + P(10)); }
+            x -= d + P(10);
+        }
+        if (tipBelow != null)
+        {
+            var tsz = TextRenderer.MeasureText(g, tipBelow, fSmall);
+            DrawTip(g, tipBelow, new Point(tipAt.X - (tsz.Width + P(16)) / 2, tipAt.Y));
         }
 
         // الأيقونات على اليسار
@@ -582,7 +610,7 @@ public class HomeView : Control
             var parts = new List<string>();
             var total = app.Lib.Games.Sum(gm => gm.Playtime);
             if (total > 0) parts.Add("إجمالي اللعب: " + Util.FmtHours(total));
-            if (app.PadName != "") parts.Add("🎮 " + app.PadName + " متصلة");
+            if (app.PadName != "") parts.Add("🎮 " + app.PadName + (app.PadBattery != "" ? "  🔋 " + app.PadBattery : " متصلة"));
             status = string.Join("   •   ", parts);
         }
         if (status != "" && !app.SearchVisible)
@@ -748,8 +776,8 @@ public class HomeView : Control
         var parts = new List<string>();
         var src = Detect.SourceName(game.Source);
         if (src != "") parts.Add(src);
-        parts.Add("⏱ " + (game.Playtime > 0 ? Util.FmtPlaytime(game.Playtime) : "لم تُلعب بعد"));
-        if (game.LastPlayed > 0) parts.Add("آخر تشغيل: " + Util.FmtDate(game.LastPlayed));
+        if (game.Category != "" && game.Category != src) parts.Add(game.Category);
+        if (game.Favorite) parts.Add("★ مفضّلة");
         TextRenderer.DrawText(g, string.Join("   •   ", parts), fMeta,
             new Rectangle(P(40), y, Width - MarginR - P(40), P(26)), Color.FromArgb(220, 230, 232, 240), Rtl);
         y += P(42);
@@ -770,8 +798,10 @@ public class HomeView : Control
         if (hoverId == "more") DrawTip(g, "خيارات", new Point(mr.X, mr.Bottom + P(6)));
         if (hoverId == "fav") DrawTip(g, game.Favorite ? "إزالة من المفضّلة" : "إضافة للمفضّلة", new Point(fr.X, fr.Bottom + P(6)));
 
+        DrawGameStats(g, game, y + P(54) + P(30), Height - P(46));
+
         // تلميح التحكم
-        var hint = "✕ / Enter تشغيل    ◀ ▶ تنقّل    □ / Tab المكتبة    △ مفضّلة    L1 R1 الفلاتر    Options خيارات";
+        var hint = "✕ / Enter تشغيل    ◀ ▶ تنقّل    □ / Tab المكتبة    △ مفضّلة    L1 R1 الفلاتر    Options خيارات    PS فتح البرنامج";
         TextRenderer.DrawText(g, hint, fSmall, new Rectangle(P(28), Height - P(34), Width - P(56), P(22)),
             Color.FromArgb(150, 200, 205, 215), Rtl);
     }
@@ -831,6 +861,179 @@ public class HomeView : Control
             tr = new Rectangle(tr.X, r.Y + (r.Height - Math.Min(sz.Height, r.Height)) / 2, tr.Width, Math.Min(sz.Height, r.Height));
             TextRenderer.DrawText(g, game.Name, f, new Rectangle(tr.X + 1, tr.Y + 2, tr.Width, tr.Height), Color.FromArgb(90, 0, 0, 0), flags);
             TextRenderer.DrawText(g, game.Name, f, tr, Color.White, flags);
+        }
+    }
+
+    // ---------------------------------------------------------------- stats
+    void DrawBarsIcon(Graphics g, Rectangle r, Color c)
+    {
+        using var b = new SolidBrush(c);
+        float w = r.Width / 4.6f, gap = (r.Width - w * 3) / 2;
+        float[] hs = { 0.45f, 1f, 0.7f };
+        for (int i = 0; i < 3; i++)
+        {
+            float bh = r.Height * hs[i];
+            using var p = Theme.Round(new RectangleF(r.X + i * (w + gap), r.Bottom - bh, w, bh), w / 3);
+            g.FillPath(b, p);
+        }
+    }
+
+    static string Ago(double ts)
+    {
+        if (ts <= 0) return "أبداً";
+        var d = DateTimeOffset.FromUnixTimeMilliseconds((long)(ts * 1000)).LocalDateTime;
+        int days = (DateTime.Today - d.Date).Days;
+        return days switch { 0 => "اليوم " + d.ToString("HH:mm"), 1 => "أمس", < 7 => $"قبل {days} أيام", < 30 => $"قبل {days / 7} أسابيع", _ => d.ToString("yyyy-MM-dd") };
+    }
+
+    static string FmtSize(long b) => b <= 0 ? "—" : b >= 1L << 30 ? $"{b / (double)(1L << 30):0.#} GB" : $"{b / (double)(1L << 20):0} MB";
+
+    /// <summary>بطاقة رقم: عنوان صغير وقيمة كبيرة.</summary>
+    void StatCard(Graphics g, Rectangle r, string label, string value, Color? accent = null)
+    {
+        using (var p = Theme.Round(r, P(12)))
+        using (var b = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
+            g.FillPath(b, p);
+        if (accent != null)
+            using (var ab = new SolidBrush(accent.Value)) g.FillRectangle(ab, r.Right - P(4), r.Y + P(14), P(3), r.Height - P(28));
+        var flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        TextRenderer.DrawText(g, label, fStatL, new Rectangle(r.X + P(10), r.Y + P(12), r.Width - P(24), P(20)), Color.FromArgb(200, 215, 220, 230), flags);
+        TextRenderer.DrawText(g, value, fStatV, new Rectangle(r.X + P(8), r.Y + P(32), r.Width - P(22), P(32)), Color.White, flags);
+    }
+
+    /// <summary>أعمدة لعب آخر n يوم (اليوم على اليمين).</summary>
+    void DayBars(Graphics g, Rectangle r, Func<DateTime, double> secs, int days, string title)
+    {
+        using (var p = Theme.Round(r, P(12)))
+        using (var b = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
+            g.FillPath(b, p);
+        TextRenderer.DrawText(g, title, fStatL, new Rectangle(r.X + P(12), r.Y + P(10), r.Width - P(24), P(20)), Color.FromArgb(200, 215, 220, 230),
+            TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.SingleLine);
+        var vals = Enumerable.Range(0, days).Select(i => secs(DateTime.Today.AddDays(-i))).ToArray();
+        double max = Math.Max(1800, vals.Max());
+        var area = new Rectangle(r.X + P(14), r.Y + P(36), r.Width - P(28), r.Height - P(58));
+        float bw = (float)area.Width / days;
+        using var on = new SolidBrush(Theme.Hi);
+        using var off = new SolidBrush(Color.FromArgb(45, 255, 255, 255));
+        for (int i = 0; i < days; i++)
+        {
+            float bh = Math.Max(P(3), (float)(vals[i] / max * area.Height));
+            var br = new RectangleF(area.Right - (i + 1) * bw + bw * 0.18f, area.Bottom - bh, bw * 0.64f, bh);
+            using var path = Theme.Round(br, Math.Min(br.Width / 2, P(3)));
+            g.FillPath(vals[i] > 0 ? on : off, path);
+        }
+        TextRenderer.DrawText(g, "اليوم", fSmall, new Rectangle(area.Right - P(60), area.Bottom + P(4), P(60), P(16)), Theme.Muted, TextFormatFlags.Right);
+        TextRenderer.DrawText(g, $"قبل {days - 1} يوم", fSmall, new Rectangle(area.X, area.Bottom + P(4), P(90), P(16)), Theme.Muted, TextFormatFlags.Left);
+    }
+
+    /// <summary>إحصائيات اللعبة المحددة تحت أزرارها (تتغيّر مع كل لعبة).</summary>
+    void DrawGameStats(Graphics g, Game game, int top, int bottom)
+    {
+        int cw = P(156), ch = P(76), gap = P(12);
+        if (bottom - top < ch) return;
+        app.RequestSize(game);
+        int sessions = Math.Max(game.Sessions, game.Launches);
+        var cards = new List<(string, string)>
+        {
+            ("⏱  وقت اللعب", game.Playtime > 0 ? Util.FmtHours(game.Playtime) : "لم تُلعب"),
+            ("📅  هذا الأسبوع", game.LastDays(7) >= 60 ? Util.FmtHours(game.LastDays(7)) : "—"),
+            ("▶  مرات اللعب", sessions > 0 ? sessions.ToString() : "—"),
+            ("⌛  متوسط الجلسة", game.Sessions > 0 && game.Daily.Count > 0 ? Util.FmtHours(game.Daily.Values.Sum() / game.Sessions) : "—"),
+            ("🕒  آخر تشغيل", Ago(game.LastPlayed)),
+            ("💾  الحجم", game.SizeBytes > 0 ? FmtSize(game.SizeBytes) : app.SizePending(game) ? "…" : "—"),
+        };
+        int avail = Width - MarginR - P(40);
+        int x = Width - MarginR;
+        int perRow = Math.Max(1, (avail + gap) / (cw + gap));
+        int rows = bottom - top >= ch * 2 + gap ? 2 : 1;
+        int shown = Math.Min(cards.Count, perRow * rows);
+        if (shown < cards.Count && rows == 2 && perRow >= 3) shown = Math.Min(cards.Count, perRow * 2);
+        for (int i = 0; i < shown; i++)
+        {
+            int row = i / perRow, col = i % perRow;
+            var r = new Rectangle(x - (col + 1) * cw - col * gap, top + row * (ch + gap), cw, ch);
+            StatCard(g, r, cards[i].Item1, cards[i].Item2, i == 0 ? Theme.Hi : null);
+        }
+        int usedRows = (shown + perRow - 1) / perRow;
+        int cy = top + usedRows * (ch + gap);
+        int chartH = P(130);
+        if (bottom - cy >= chartH && game.Daily.Count > 0)
+        {
+            int w = Math.Min(avail, P(14 * 38 + 28));
+            DayBars(g, new Rectangle(x - w, cy, w, chartH), d => game.Daily.GetValueOrDefault(Game.Day(d)), 14, "لعبك آخر أسبوعين");
+        }
+    }
+
+    /// <summary>صفحة الإحصائيات العامة.</summary>
+    void DrawStats(Graphics g)
+    {
+        var games = app.Lib.Games;
+        int x = Width - MarginR, y = P(86);
+        TextRenderer.DrawText(g, "الإحصائيات", fH1, new Rectangle(P(40), y, x - P(40), P(48)), Color.White, Rtl | TextFormatFlags.VerticalCenter);
+        y += P(62);
+
+        double week = games.Sum(gm => gm.LastDays(7)), month = games.Sum(gm => gm.LastDays(30));
+        var topMonth = games.Where(gm => gm.LastDays(30) > 0).OrderByDescending(gm => gm.LastDays(30)).FirstOrDefault();
+        var cards = new (string, string)[]
+        {
+            ("⏱  إجمالي اللعب", Util.FmtHours(games.Sum(gm => gm.Playtime))),
+            ("📅  هذا الأسبوع", week >= 60 ? Util.FmtHours(week) : "—"),
+            ("🗓  هذا الشهر", month >= 60 ? Util.FmtHours(month) : "—"),
+            ("🎮  عدد الألعاب", games.Count(gm => !gm.Missing).ToString()),
+            ("🏆  لعبة الشهر", topMonth?.Name ?? "—"),
+        };
+        int cw = P(190), ch = P(80), gap = P(14), avail = x - P(40);
+        int perRow = Math.Max(1, (avail + gap) / (cw + gap));
+        for (int i = 0; i < cards.Length; i++)
+        {
+            int row = i / perRow, col = i % perRow;
+            StatCard(g, new Rectangle(x - (col + 1) * cw - col * gap, y + row * (ch + gap), cw, ch), cards[i].Item1, cards[i].Item2, i == 0 ? Theme.Hi : null);
+        }
+        y += ((cards.Length + perRow - 1) / perRow) * (ch + gap) + P(10);
+
+        // الرسم: آخر 30 يوم
+        int chartW = Math.Min(avail, P(900)), chartH = P(170);
+        if (Height - y > chartH + P(40))
+        {
+            DayBars(g, new Rectangle(x - chartW, y, chartW, chartH), d => games.Sum(gm => gm.Daily.GetValueOrDefault(Game.Day(d))), 30, "ساعات اللعب آخر 30 يوم");
+            y += chartH + P(24);
+        }
+
+        // أكثر الألعاب لعباً
+        var top = games.Where(gm => gm.LastDays(30) > 0).OrderByDescending(gm => gm.LastDays(30)).Take(5).Select(gm => (gm, gm.LastDays(30))).ToList();
+        string title = "الأكثر لعباً هذا الشهر";
+        if (top.Count == 0) { top = games.Where(gm => gm.Playtime > 0).OrderByDescending(gm => gm.Playtime).Take(5).Select(gm => (gm, gm.Playtime)).ToList(); title = "الأكثر لعباً"; }
+        if (top.Count == 0 || Height - y < P(80)) return;
+        TextRenderer.DrawText(g, title, fName, new Rectangle(P(40), y, x - P(40), P(24)), Theme.Muted, Rtl);
+        y += P(30);
+        double max = top.Max(t => t.Item2);
+        int rowH = P(52);
+        foreach (var (gm, secs) in top)
+        {
+            if (y + rowH > Height - P(20)) break;
+            var row = new Rectangle(x - chartW, y, chartW, rowH - P(8));
+            bool hov = hoverId == "st" + gm.Id;
+            using (var p = Theme.Round(row, P(10)))
+            using (var b = new SolidBrush(Color.FromArgb(hov ? 150 : 110, 0, 0, 0)))
+                g.FillPath(b, p);
+            var thumb = new Rectangle(row.Right - P(8) - P(30), row.Y + P(4), P(30), row.Height - P(8));
+            var img = Images.Tile(gm.Cover, P(30), row.Height - P(8));
+            if (img != null) g.DrawImage(img, thumb);
+            int nameW = P(220);
+            TextRenderer.DrawText(g, gm.Name, fName, new Rectangle(thumb.X - P(10) - nameW, row.Y, nameW, row.Height), Color.White,
+                Rtl | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            int barX = row.X + P(110), barW = thumb.X - P(20) - nameW - barX;
+            if (barW > P(40))
+            {
+                int bw = (int)(barW * secs / max);
+                using var bb = new SolidBrush(Theme.Hi);
+                using var bp = Theme.Round(new Rectangle(barX + barW - bw, row.Y + row.Height / 2 - P(5), Math.Max(P(10), bw), P(10)), P(5));
+                g.FillPath(bb, bp);
+            }
+            TextRenderer.DrawText(g, Util.FmtHours(secs), fSmall, new Rectangle(row.X + P(12), row.Y, P(95), row.Height), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+            var id = gm.Id;
+            hits.Add(new Hit(row, "st" + gm.Id, () => app.SelectGame(id)));
+            y += rowH;
         }
     }
 

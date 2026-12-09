@@ -21,7 +21,10 @@ public static class Art
         "https://cdn.cloudflare.steamstatic.com/steam/apps/{0}/{1}",
     };
 
-    static Art() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 PSWin/1.1");
+    static Art() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 PSWin/1.4");
+
+    /// <summary>مفتاح SteamGridDB (اختياري): صور لألعاب مو موجودة في Steam مثل Epic و Riot.</summary>
+    public static string SgdbKey = "";
 
     public static bool NeedsArt(Game g) =>
         g.ArtVer < Version || (!g.ArtTried && (!File.Exists(g.Cover) || !File.Exists(g.Hero)));
@@ -48,7 +51,11 @@ public static class Art
         var m = Regex.Match(g.Target ?? "", @"steam://rungameid/(\d+)");
         if (m.Success) id = m.Groups[1].Value;
         id ??= await SearchSteam(g.Name);
-        if (id == null) return LocalArt(g, force);
+        if (id == null)
+        {
+            bool got = await FromSgdb(g, force);
+            return LocalArt(g, force) | got;
+        }
         g.SteamAppId = id;
         Directory.CreateDirectory(Dir);
 
@@ -89,6 +96,76 @@ public static class Art
             if (p != null) { g.Logo = p; changed = true; }
         }
         return LocalArt(g, false) | changed;
+    }
+
+    // ------------------------------------------------------------------ SteamGridDB
+    const string Sgdb = "https://www.steamgriddb.com/api/v2/";
+
+    static async Task<JsonDocument?> SgdbGet(string path)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, Sgdb + path);
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", SgdbKey);
+        using var resp = await Http.SendAsync(req).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        return JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
+    }
+
+    static async Task<string?> SgdbFirstUrl(string path)
+    {
+        using var doc = await SgdbGet(path);
+        if (doc == null || !doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return null;
+        foreach (var it in data.EnumerateArray())
+            if (it.TryGetProperty("url", out var u) && u.GetString() is { Length: > 0 } url) return url;
+        return null;
+    }
+
+    /// <summary>صور من SteamGridDB للعبة مو موجودة في Steam (لو المستخدم حط مفتاح).</summary>
+    static async Task<bool> FromSgdb(Game g, bool force)
+    {
+        if (string.IsNullOrWhiteSpace(SgdbKey)) return false;
+        try
+        {
+            var q = Regex.Replace(g.Name, "[™®©]", "").Trim();
+            if (q.Length < 2) return false;
+            string? gid = null;
+            using (var doc = await SgdbGet("search/autocomplete/" + Uri.EscapeDataString(q)))
+            {
+                if (doc == null || !doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return false;
+                var items = data.EnumerateArray().Select(i => (id: i.GetProperty("id").ToString(), name: i.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "")).ToList();
+                var nq = Norm(q);
+                gid = items.FirstOrDefault(i => Norm(i.name) == nq).id
+                      ?? items.FirstOrDefault(i => nq.Length >= 4 && (Norm(i.name).StartsWith(nq) || nq.StartsWith(Norm(i.name)) && Norm(i.name).Length >= 4)).id;
+            }
+            if (gid == null) return false;
+            Directory.CreateDirectory(Dir);
+            var key = "sgdb" + gid;
+            bool changed = false;
+            if (force || !File.Exists(g.Cover) || IsWide(g.Cover))
+            {
+                var u = await SgdbFirstUrl($"grids/game/{gid}?dimensions=600x900,342x482,660x930&types=static");
+                var p = await DownloadUrl(u, key, "cover");
+                if (p != null) { g.Cover = p; changed = true; }
+            }
+            if (force || !File.Exists(g.Hero))
+            {
+                var p = await DownloadUrl(await SgdbFirstUrl($"heroes/game/{gid}?types=static"), key, "hero");
+                if (p != null) { g.Hero = p; changed = true; }
+            }
+            if (force || !File.Exists(g.Logo))
+            {
+                var p = await DownloadUrl(await SgdbFirstUrl($"logos/game/{gid}?types=static"), key, "logo");
+                if (p != null) { g.Logo = p; changed = true; }
+            }
+            return changed;
+        }
+        catch (Exception e) { Log.Error("SteamGridDB", e); return false; }
+    }
+
+    /// <summary>يجرّب المفتاح: يرجع true إذا SteamGridDB قبله.</summary>
+    public static async Task<bool> TestSgdbKey()
+    {
+        try { using var doc = await SgdbGet("search/autocomplete/minecraft"); return doc != null; }
+        catch { return false; }
     }
 
     /// <summary>يكمّل الصور الناقصة من ملفات اللعبة نفسها (ألعاب Xbox / Game Pass).</summary>

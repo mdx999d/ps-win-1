@@ -158,7 +158,16 @@ public class SettingsPage : Panel
                 }
                 g.Add(grid);
                 g = NewGroup("الحركات");
-                ToggleRow(g, "حركات الواجهة", "تلاشي الخلفية، وانزلاق معلومات اللعبة، والانتقال بين الرئيسية والمكتبة.", Opt.Anim, on => app.SetAnimations(on));
+                ToggleRow(g, "حركات الواجهة", "تلاشي الخلفية، وانزلاق معلومات اللعبة، والانتقال بين الصفحات.", Opt.Anim, on => app.SetAnimations(on));
+                g = NewGroup("الأصوات");
+                ToggleRow(g, "أصوات التنقّل", "صوت خفيف لما تتنقّل بين الألعاب وتختار وترجع.", Opt.Sounds, on => { Sound.Enabled = on; if (on) Sound.Select(); });
+                ToggleRow(g, "موسيقى خلفية", "تشتغل والبرنامج مفتوح، وتوقف لحالها لما تشغّل لعبة.", Opt.Music, on =>
+                {
+                    if (on && !File.Exists(lib.Settings.GetValueOrDefault(Opt.MusicFile) ?? "")) PickMusic();
+                    else app.ApplyMusic();
+                });
+                var mf = lib.Settings.GetValueOrDefault(Opt.MusicFile);
+                ButtonRow(g, "ملف الموسيقى", string.IsNullOrEmpty(mf) ? "اختر ملف mp3 أو wav من جهازك." : Path.GetFileName(mf), "اختيار ملف…", PickMusic);
                 break;
             }
             case "games":
@@ -172,6 +181,7 @@ public class SettingsPage : Panel
                 ToggleRow(g, "استيراد ساعات Steam", "ياخذ ساعاتك الحقيقية المسجّلة في Steam.", Opt.SteamHours, on => { if (on) app.SyncSteamHours(); });
                 g = NewGroup("البحث عن الألعاب");
                 ToggleRow(g, "البحث عن ألعاب جديدة عند الفتح", "يضيف الألعاب اللي ثبّتها جديد من كل اللانشرات تلقائياً.", Opt.AutoScan);
+                ToggleRow(g, "إخفاء الألعاب اللي انحذفت من الجهاز", "تختفي من المكتبة لحالها، وساعاتها تبقى محفوظة لو ثبّتها مرة ثانية.", Opt.HideMissing, _ => app.RefreshItems());
                 ButtonRow(g, "البحث عن ألعابي الآن", "Steam و Epic و Xbox و EA و Ubisoft و GOG و Battle.net و Riot و Rockstar و Amazon.", "⟳  بحث", app.ImportAll);
                 ButtonRow(g, "فحص مجلد ألعاب", "اختر مجلد فيه ألعاب (مثل D:\\Games) وأضيف اللي فيه.", "اختيار مجلد…", app.ScanFolder);
                 ButtonRow(g, "إظهار الألعاب المحذوفة", "الألعاب اللي حذفتها ما ترجع بالبحث التلقائي. هذا يسمح لها ترجع.", "إعادة تعيين",
@@ -185,6 +195,31 @@ public class SettingsPage : Panel
                 ToggleRow(g, "تحميل صور الألعاب تلقائياً", "من Steam، وألعاب Xbox من ملفاتها على جهازك.", Opt.AutoArt, on => { if (on) app.StartArt(); });
                 ButtonRow(g, "إعادة تحميل صور كل الألعاب", "يحمّل الصور من جديد (يستبدل الصور اللي اخترتها بنفسك).", "⟳  إعادة التحميل", app.RefetchAllArt);
                 g.Note("لعبة صورتها غلط؟ زر أيمن عليها ← «اختيار صورة غلاف»، أو عدّل اسمها ليطابق اسمها في Steam.", Theme.Muted);
+
+                g = NewGroup("SteamGridDB (صور ألعاب Epic و Riot وغيرها)");
+                var box = Theme.Box(ltr: true);
+                box.Width = Px(300);
+                box.Font = Theme.F(10);
+                box.PlaceholderText = "الصق المفتاح هنا";
+                box.UseSystemPasswordChar = true;
+                box.Text = lib.Settings.GetValueOrDefault(Opt.SgdbKey) ?? "";
+                g.Add(new Row("مفتاح SteamGridDB", "مجاني: سجّل في الموقع وانسخ المفتاح من صفحة API.", box));
+                ButtonRow(g, "حفظ المفتاح وتجربته", "يحمّل صور الألعاب اللي ما لقينا لها صور قبل.", "حفظ", async () =>
+                {
+                    var key = box.Text.Trim();
+                    lib.Settings[Opt.SgdbKey] = key;
+                    lib.Save();
+                    Art.SgdbKey = key;
+                    if (key == "") { Ui.Info("تم مسح المفتاح.", app); return; }
+                    if (!await Art.TestSgdbKey()) { Ui.Error("المفتاح ما اشتغل. تأكد إنك نسخته كامل.", app); return; }
+                    foreach (var gm in lib.Games.Where(gm => !File.Exists(gm.Cover) || !File.Exists(gm.Hero))) gm.ArtTried = false;
+                    Ui.Info("المفتاح شغّال ✔ راح أحمّل الصور الناقصة الحين.", app);
+                    app.StartArt();
+                });
+                ButtonRow(g, "الحصول على مفتاح", "يفتح صفحة المفتاح في موقع SteamGridDB.", "فتح الموقع", () =>
+                {
+                    try { Process.Start(new ProcessStartInfo("https://www.steamgriddb.com/profile/preferences/api") { UseShellExecute = true }); } catch { }
+                });
                 break;
             }
             case "pad":
@@ -192,9 +227,10 @@ public class SettingsPage : Panel
                 Header("يد التحكم", "Xbox، و PS5 DualSense، و PS4 DualShock (سلك أو بلوتوث).");
                 var g = NewGroup("");
                 ToggleRow(g, "تفعيل يد التحكم", "التنقّل والتشغيل من اليد.", Opt.Pad);
+                ToggleRow(g, "زر PS / Xbox يفتح البرنامج", "اضغط الزر من أي مكان (حتى داخل لعبة) ويطلع لك PS Win.", Opt.GuideButton);
                 padLabel = g.Note("", Theme.Muted);
                 g = NewGroup("الأزرار");
-                foreach (var (btn, act) in new[] { ("✕", "تشغيل"), ("○", "رجوع"), ("□", "الرئيسية ⇄ المكتبة"), ("△", "مفضّلة"), ("L1 / R1", "تبديل الفلاتر"), ("Options", "خيارات اللعبة") })
+                foreach (var (btn, act) in new[] { ("✕", "تشغيل"), ("○", "رجوع"), ("□", "الرئيسية ⇄ المكتبة"), ("△", "مفضّلة"), ("L1 / R1", "تبديل الفلاتر"), ("Options", "خيارات اللعبة"), ("PS / Xbox", "فتح البرنامج من أي مكان") })
                     g.Add(new Row(act, "", new Label { Text = btn, AutoSize = true, ForeColor = Color.White, Font = Theme.F(11, FontStyle.Bold), BackColor = Theme.Card }));
                 break;
             }
@@ -230,6 +266,10 @@ public class SettingsPage : Panel
                 var g = NewGroup("");
                 g.Add(new Row("PS Win", "لانشر ألعاب لويندوز بواجهة شبيهة بالبلايستيشن.",
                     new Label { Text = "الإصدار " + Application.ProductVersion.Split('+')[0], AutoSize = true, ForeColor = Theme.Hi, Font = Theme.F(11, FontStyle.Bold), BackColor = Theme.Card }));
+                g = NewGroup("التحديثات");
+                ToggleRow(g, "التحقق من التحديثات تلقائياً", "مرة باليوم: إذا نزل إصدار جديد يسألك تحدّث.", Opt.AutoUpdate);
+                ButtonRow(g, "التحقق من التحديثات الآن", "يدوّر على آخر إصدار في صفحة Releases.", "تحقق", () => _ = Updater.Check(app, manual: true));
+                g = NewGroup("المساعدة");
                 ButtonRow(g, "سجل الأخطاء", "إذا صارت مشكلة، أرسل هذا الملف عشان نعرف السبب.", "فتح السجل", () =>
                 {
                     if (File.Exists(Log.File)) OpenPath(Log.File);
@@ -311,11 +351,22 @@ public class SettingsPage : Panel
         g.Add(new Row(title, desc, seg));
     }
 
+    void PickMusic()
+    {
+        using var d = new OpenFileDialog { Title = "اختر ملف موسيقى", Filter = "موسيقى|*.mp3;*.wav;*.wma;*.m4a|كل الملفات|*.*" };
+        if (d.ShowDialog(app) != DialogResult.OK) return;
+        app.Lib.Settings[Opt.MusicFile] = d.FileName;
+        app.Lib.SetOn(Opt.Music, true);
+        if (!app.ApplyMusic()) Ui.Error("تعذّر تشغيل الملف. جرّب ملف mp3 ثاني.", app);
+        BeginInvoke(() => Open("look"));   // نحدّث اسم الملف والمفتاح (بعد ما يخلص حدث الزر)
+    }
+
     void UpdatePad()
     {
         if (padLabel == null) return;
         var n = app.PadName;
-        padLabel.Text = n != "" ? $"🎮  متصلة الآن: {n}" : "🎮  لا توجد يد تحكم متصلة";
+        var bat = app.PadBattery;
+        padLabel.Text = n != "" ? $"🎮  متصلة الآن: {n}" + (bat != "" ? $"   •   🔋 البطارية: {bat}" : "") : "🎮  لا توجد يد تحكم متصلة";
         padLabel.ForeColor = n != "" ? Theme.Green : Theme.Muted;
     }
 
@@ -554,8 +605,17 @@ public class SettingsPage : Panel
             // زر تشغيل صغير بلون التحديد
             var pr = new RectangleF(box.Right - 12 * S - tw * 1.6f, ty + th + 9 * S, tw * 1.6f, 11 * S);
             using (var pp = Theme.Round(pr, 5.5f * S))
-            using (var pb = new SolidBrush(C(p.Hi)))
-                g.FillPath(pb, pp);
+            {
+                if (p.Key == "auto")   // التلقائي: ألوان متغيّرة
+                {
+                    using var lg = new LinearGradientBrush(pr, Color.Red, Color.Blue, 0f)
+                    {
+                        InterpolationColors = new ColorBlend { Colors = new[] { C("#f43f5e"), C("#f59e0b"), C("#22c55e"), C("#3b82f6"), C("#a855f7") }, Positions = new[] { 0f, .25f, .5f, .75f, 1f } },
+                    };
+                    g.FillPath(lg, pp);
+                }
+                else using (var pb = new SolidBrush(C(p.Hi))) g.FillPath(pb, pp);
+            }
             using (var ab = new SolidBrush(C(p.Accent)))
                 g.FillEllipse(ab, box.X + 12 * S, ty, 12 * S, 12 * S);
 

@@ -42,7 +42,7 @@ public class PlayTracker
         Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
     };
 
-    static string? GameDir(Game g)
+    public static string? GameDir(Game g)
     {
         string? dir = null;
         if (Directory.Exists(g.WorkDir)) dir = g.WorkDir;
@@ -90,9 +90,10 @@ public class PlayTracker
                 {
                     active[id] = now;
                     g.LastPlayed = Util.Now;
+                    g.Sessions++;
                     changed = true;
                 }
-                else g.Playtime += delta;
+                else g.AddPlay(delta);
             }
             var stopped = active.Keys.Where(k => !running.Contains(k)).ToList();
             foreach (var id in stopped)

@@ -20,6 +20,7 @@ public static class Theme
 
     public static readonly Preset[] Presets =
     {
+        new("auto", "تلقائي (من ألوان اللعبة)", "#121418", "#1a1d23", "#22262e", "#2c313b", "#353d4d", "#4f8cff", "#3a6fd8", "#ffffff", "#000000"),
         new("ps", "بلايستيشن (الأصلي)", "#15171c", "#1c1f26", "#242832", "#2e3340", "#33415e", "#4f8cff", "#3a6fd8", "#ffffff", "#000000"),
         new("oled", "أسود OLED", "#000000", "#0a0a0a", "#151515", "#222222", "#2c2c2c", "#3ea6ff", "#2b86d6", "#ffffff", "#000000"),
         new("blue", "أزرق ليلي", "#0b1424", "#101c31", "#16253f", "#1e3152", "#264066", "#38bdf8", "#0ea5e9", "#38bdf8", "#04121f"),
@@ -41,6 +42,45 @@ public static class Theme
     }
 
     static Theme() => Apply("ps");
+
+    /// <summary>الثيم التلقائي: لون التحديد والأزرار ياخذ أبرز لون في صورة اللعبة المحددة.</summary>
+    public static bool SetDynamic(Color c)
+    {
+        if (Current != "auto" || c.IsEmpty) return false;
+        // نخلي اللون زاهي وفاتح كفاية عشان يبان فوق الخلفية الداكنة
+        float h = c.GetHue(), sat = Math.Clamp(c.GetSaturation() * 1.2f, 0.45f, 0.9f), l = Math.Clamp(c.GetBrightness(), 0.58f, 0.72f);
+        var hi = FromHsl(h, sat, l);
+        if (hi == Hi) return false;
+        Hi = hi;
+        Accent = FromHsl(h, sat, 0.55f);
+        AccentDark = FromHsl(h, sat, 0.45f);
+        HiText = (hi.R * 0.299 + hi.G * 0.587 + hi.B * 0.114) > 150 ? Color.FromArgb(14, 14, 18) : Color.White;
+        return true;
+    }
+
+    static Color FromHsl(float h, float s, float l)
+    {
+        float c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2;
+        (float r, float g, float b) = h switch { < 60 => (c, x, 0f), < 120 => (x, c, 0f), < 180 => (0f, c, x), < 240 => (0f, x, c), < 300 => (x, 0f, c), _ => (c, 0f, x) };
+        return Color.FromArgb((int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255));
+    }
+
+    /// <summary>أبرز لون في الصورة (الألوان الزاهية لها وزن أكبر).</summary>
+    public static Color Vibrant(Image img)
+    {
+        using var small = new Bitmap(24, 24);
+        using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.Bilinear; g.DrawImage(img, 0, 0, 24, 24); }
+        double r = 0, gg = 0, b = 0, wsum = 0;
+        for (int y = 0; y < 24; y++)
+            for (int x = 0; x < 24; x++)
+            {
+                var p = small.GetPixel(x, y);
+                double sat = p.GetSaturation(), v = Math.Max(p.R, Math.Max(p.G, p.B)) / 255.0;
+                double w = sat * sat * v + 0.001;
+                r += p.R * w; gg += p.G * w; b += p.B * w; wsum += w;
+            }
+        return Color.FromArgb((int)(r / wsum), (int)(gg / wsum), (int)(b / wsum));
+    }
 
     public static readonly Color[] Placeholders =
         new[] { "#5b6ee1", "#e15b8f", "#2fb39a", "#e1a95b", "#8e5be1", "#5bb5e1", "#d1584a", "#6aa84f", "#c27ba0", "#3d85c6" }

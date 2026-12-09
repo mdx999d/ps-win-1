@@ -26,8 +26,39 @@ public class Game
     [JsonPropertyName("last_played")] public double LastPlayed { get; set; }
     [JsonPropertyName("playtime")] public double Playtime { get; set; }
     [JsonPropertyName("launches")] public int Launches { get; set; }
+    /// <summary>ثواني اللعب لكل يوم (yyyy-MM-dd) — للإحصائيات.</summary>
+    [JsonPropertyName("daily")] public Dictionary<string, double> Daily { get; set; } = new();
+    [JsonPropertyName("sessions")] public int Sessions { get; set; }
+    [JsonPropertyName("size")] public long SizeBytes { get; set; }
+    [JsonPropertyName("size_at")] public double SizeAt { get; set; }
+    /// <summary>اللعبة انحذفت من الجهاز (نخفيها ونحتفظ بساعاتها لو رجعت).</summary>
+    [JsonPropertyName("missing")] public bool Missing { get; set; }
 
-    public Game Clone() => (Game)MemberwiseClone();
+    public Game Clone()
+    {
+        var c = (Game)MemberwiseClone();
+        c.Daily = new Dictionary<string, double>(Daily);
+        return c;
+    }
+
+    public static string Day(DateTime d) => d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void AddPlay(double seconds)
+    {
+        Playtime += seconds;
+        var k = Day(DateTime.Now);
+        Daily[k] = Daily.GetValueOrDefault(k) + seconds;
+        if (Daily.Count > 400)   // نخلي آخر سنة تقريباً
+            foreach (var old in Daily.Keys.OrderBy(x => x).Take(Daily.Count - 400).ToList()) Daily.Remove(old);
+    }
+
+    /// <summary>ثواني اللعب في آخر n يوم (اليوم منها).</summary>
+    public double LastDays(int n)
+    {
+        double t = 0;
+        for (int i = 0; i < n; i++) t += Daily.GetValueOrDefault(Day(DateTime.Now.AddDays(-i)));
+        return t;
+    }
 }
 
 public class LibraryData
@@ -91,6 +122,7 @@ public class Library
             if (string.IsNullOrEmpty(g.Id)) g.Id = Guid.NewGuid().ToString("N");
             g.Name ??= ""; g.Target ??= ""; g.Args ??= ""; g.WorkDir ??= ""; g.Category ??= "";
             g.Cover ??= ""; g.IconPath ??= ""; g.Hero ??= ""; g.Logo ??= ""; g.SteamAppId ??= ""; g.Source ??= "manual";
+            g.Daily ??= new();
         }
     }
 

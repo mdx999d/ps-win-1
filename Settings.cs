@@ -10,12 +10,13 @@ public static class Opt
     public const string AutoStart = "autostart", StartMin = "start_min", Fullscreen = "fullscreen", StartTab = "start_tab",
         Tray = "tray", MinOnPlay = "min_on_play", RestoreAfter = "restore_after", AutoScan = "auto_scan",
         TrackTime = "track_time", SteamHours = "steam_hours", AutoArt = "auto_art", Pad = "pad", Ignored = "ignored",
-        Theme = "theme", Anim = "anim";
+        Theme = "theme", Anim = "anim", Sounds = "sounds", Music = "music", MusicFile = "music_file", GuideButton = "guide_button",
+        HideMissing = "hide_missing", SgdbKey = "sgdb_key", AutoUpdate = "auto_update", LastUpdateCheck = "last_update_check";
 
     static readonly Dictionary<string, bool> Defaults = new()
     {
         [AutoStart] = true, [StartMin] = false, [Fullscreen] = true, [Tray] = false, [MinOnPlay] = true,
-        [RestoreAfter] = true, [AutoScan] = true, [TrackTime] = true, [SteamHours] = true, [AutoArt] = true, [Pad] = true, [Anim] = true,
+        [RestoreAfter] = true, [AutoScan] = true, [TrackTime] = true, [SteamHours] = true, [AutoArt] = true, [Pad] = true, [Anim] = true, [Sounds] = true, [Music] = false, [GuideButton] = true, [HideMissing] = true, [AutoUpdate] = true,
     };
 
     public static bool On(this Library lib, string key) =>
