@@ -107,9 +107,13 @@ public class MainForm : Form
                 return;
             }
             Lib.Save();
+            tracker.Stop();
+            pad.Dispose();
             tray.Visible = false;
+            tray.Dispose();
+            Log.Info("إغلاق");
         };
-        Program.ShowRequested += () => BeginInvoke(ShowFromBackground);
+        Program.ShowRequested += () => OnUi(ShowFromBackground);
     }
 
     // ================================================================ data → view
@@ -398,7 +402,10 @@ public class MainForm : Form
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             dir = Util.IsExe(g.Target) ? Path.GetDirectoryName(g.Target.Trim('"')) ?? "" : "";
         if (dir != "" && Directory.Exists(dir))
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); }
+            catch (Exception e) { Ui.Error("تعذّر فتح المجلد:\n" + e.Message, this); }
+        }
         else Ui.Info("لا يوجد مجلد معروف لهذه اللعبة.\nأضف «مجلد العمل» من خيار التعديل.", this);
     }
 
@@ -421,8 +428,11 @@ public class MainForm : Form
         if (d.ShowDialog(this) != DialogResult.OK) return;
         SetStatus("جارٍ فحص المجلد…");
         UseWaitCursor = true;
-        var found = await Task.Run(() => Detect.ScanFolder(d.SelectedPath));
-        UseWaitCursor = false;
+        List<Game> found;
+        try { found = await Task.Run(() => Detect.ScanFolder(d.SelectedPath)); }
+        catch (Exception e) { Log.Error("فحص المجلد", e); found = new(); }
+        finally { UseWaitCursor = false; }
+        if (IsDisposed) return;
         AddFound(found, "نتائج فحص المجلد");
     }
 
@@ -435,9 +445,11 @@ public class MainForm : Form
         List<Game> found;
         try
         {
-            found = await Task.Run(() => Detect.All(n => BeginInvoke(() => SetStatus($"جارٍ البحث في {n}…"))));
+            found = await Task.Run(() => Detect.All(n => OnUi(() => SetStatus($"جارٍ البحث في {n}…"))));
         }
+        catch (Exception e) { Log.Error("البحث عن الألعاب", e); found = new(); }
         finally { UseWaitCursor = false; importBusy = false; }
+        if (IsDisposed) return;
         AddFound(found, "الألعاب المثبتة على جهازك");
         SyncSteamHours();
     }
@@ -446,8 +458,10 @@ public class MainForm : Form
     public async void SyncSteamHours()
     {
         if (!Lib.On(Opt.SteamHours)) return;
-        var times = await Task.Run(PlayTracker.SteamPlaytimes);
-        if (times.Count == 0) return;
+        Dictionary<string, (long minutes, long last)> times;
+        try { times = await Task.Run(PlayTracker.SteamPlaytimes); }
+        catch (Exception e) { Log.Error("ساعات Steam", e); return; }
+        if (times.Count == 0 || IsDisposed) return;
         bool changed = false;
         foreach (var g in Lib.Games)
         {
@@ -582,8 +596,8 @@ public class MainForm : Form
                 SetStatus($"✔ أُضيفت {added} لعبة جديدة تلقائياً");
             }
         }
-        catch { }
-        StartArt();
+        catch (Exception e) { Log.Error("البحث التلقائي", e); }
+        if (!IsDisposed) StartArt();
     }
 
     // ================================================================ Discord chat
@@ -640,9 +654,12 @@ public class MainForm : Form
             web = null;
             if (ex is WebView2RuntimeNotFoundException &&
                 Ui.YesNo("الدردشة تحتاج مكوّن Microsoft Edge WebView2 (مجاني وصغير).\nتبي تفتح صفحة التحميل؟", this))
-                Process.Start(new ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true });
+                try { Process.Start(new ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true }); } catch { }
             else if (ex is not WebView2RuntimeNotFoundException)
+            {
+                Log.Error("الدردشة", ex);
                 Ui.Error("تعذّر فتح الدردشة:\n" + ex.Message, this);
+            }
             SetMode(ViewMode.Home);
         }
     }
@@ -695,6 +712,13 @@ public class MainForm : Form
             SetStatus("");
             RefreshItems();
         }
+        catch (Exception e) { Log.Error("تحميل الصور", e); }
         finally { artBusy = false; }
+    }
+
+    /// <summary>تنفيذ على واجهة البرنامج من أي خيط، وبأمان لو النافذة انقفلت.</summary>
+    void OnUi(Action a)
+    {
+        try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
     }
 }

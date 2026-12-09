@@ -139,14 +139,19 @@ public static class Art
             if (!type.StartsWith("image")) return null;
             var bytes = await resp.Content.ReadAsByteArrayAsync();
             if (bytes.Length < 2000) return null;
+            // نتأكد إن الصورة سليمة قبل نحفظها (صورة ناقصة أو خربانة تسبب مشاكل في العرض)
+            try { using var ms = new MemoryStream(bytes); using var img = Image.FromStream(ms, false, true); }
+            catch { return null; }
             var ext = type.Contains("png") ? ".png" : ".jpg";
             var path = Path.Combine(Dir, $"{id}_{kind}{ext}");
+            var tmp = path + ".tmp";
+            await File.WriteAllBytesAsync(tmp, bytes);
+            File.Move(tmp, path, true);
             foreach (var old in new[] { ".png", ".jpg" })
             {
                 var o = Path.Combine(Dir, $"{id}_{kind}{old}");
                 if (o != path && File.Exists(o)) try { File.Delete(o); } catch { }
             }
-            await File.WriteAllBytesAsync(path, bytes);
             return path;
         }
         catch { return null; }

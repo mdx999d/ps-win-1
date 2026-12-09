@@ -137,13 +137,13 @@ public static class Ui
 /// <summary>تحميل الأغلفة وأيقونات الملفات مع التخزين المؤقت.</summary>
 public static class Images
 {
-    static readonly Dictionary<string, Bitmap?> Covers = new();
-    static readonly Dictionary<string, Bitmap?> Icons = new();
+    static readonly BitmapCache Covers = new(256L * 1024 * 1024);   // حد أعلى للذاكرة بدل ما تكبر بلا نهاية
+    static readonly BitmapCache Icons = new(32L * 1024 * 1024);
 
     public static void Forget(string? path)
     {
         if (string.IsNullOrEmpty(path)) return;
-        foreach (var k in Covers.Keys.Where(k => k.StartsWith(path + "|")).ToList()) Covers.Remove(k);
+        Covers.RemoveWhere(k => k.StartsWith(path + "|"));
     }
 
     public static Bitmap? Cover(string path, int w, int h, bool keepAspect = false)
@@ -157,7 +157,9 @@ public static class Images
             using var src = Image.FromStream(ms);
             if (keepAspect)
             {
-                bmp = new Bitmap(src);
+                // الشعارات أحياناً ضخمة: نصغّرها لحجم معقول بدل ما نخزّنها بحجمها الأصلي
+                float k = Math.Min(1f, Math.Min(1600f / src.Width, 900f / src.Height));
+                bmp = k < 1 ? new Bitmap(src, Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k))) : new Bitmap(src);
                 Covers[key] = bmp;
                 return bmp;
             }
@@ -254,12 +256,85 @@ public static class Images
                 else
                 {
                     using var ic = Icon.ExtractAssociatedIcon(path);
-                    if (ic != null) bmp = new Icon(ic, size, size).ToBitmap();
+                    if (ic != null) { using var big = new Icon(ic, size, size); bmp = big.ToBitmap(); }
                 }
             }
         }
         catch { bmp = null; }
         Icons[key] = bmp;
         return bmp;
+    }
+}
+
+/// <summary>
+/// تخزين مؤقت للصور بحد أعلى للذاكرة: إذا امتلأ يحذف الأقدم استخداماً ويحرّر ذاكرته.
+/// (قبل كانت الصور تتراكم مع كل تغيير لحجم النافذة لين تخلص ذاكرة الجهاز.)
+/// </summary>
+class BitmapCache
+{
+    readonly long budget;
+    long bytes;
+    readonly Dictionary<string, (Bitmap? bmp, long used)> map = new();
+    readonly List<(Bitmap bmp, long at)> retired = new();
+
+    public BitmapCache(long budget) => this.budget = budget;
+
+    static long Size(Bitmap? b)
+    {
+        try { return b == null ? 0 : (long)b.Width * b.Height * 4; } catch { return 0; }
+    }
+
+    public bool TryGetValue(string key, out Bitmap? bmp)
+    {
+        if (map.TryGetValue(key, out var e))
+        {
+            map[key] = (e.bmp, Environment.TickCount64);
+            bmp = e.bmp;
+            return true;
+        }
+        bmp = null;
+        return false;
+    }
+
+    public Bitmap? this[string key]
+    {
+        set
+        {
+            if (map.Remove(key, out var old)) Retire(old.bmp);
+            map[key] = (value, Environment.TickCount64);
+            bytes += Size(value);
+            Trim();
+        }
+    }
+
+    public void RemoveWhere(Func<string, bool> match)
+    {
+        foreach (var k in map.Keys.Where(match).ToList())
+            if (map.Remove(k, out var e)) Retire(e.bmp);
+    }
+
+    void Retire(Bitmap? b)
+    {
+        if (b == null) return;
+        bytes -= Size(b);
+        retired.Add((b, Environment.TickCount64));
+    }
+
+    void Trim()
+    {
+        long now = Environment.TickCount64;
+        if (bytes > budget)
+        {
+            // نحذف الأقدم استخداماً، وما نلمس اللي انرسم في آخر ثانيتين
+            foreach (var (k, e) in map.Where(x => now - x.Value.used > 2000).OrderBy(x => x.Value.used).ToList())
+            {
+                if (bytes <= budget * 3 / 4) break;
+                map.Remove(k);
+                Retire(e.bmp);
+            }
+        }
+        // تحرير الذاكرة فعلياً بعد مهلة قصيرة، عشان ما نحرر صورة قاعدة تنرسم الحين
+        for (int i = retired.Count - 1; i >= 0; i--)
+            if (now - retired[i].at > 5000) { try { retired[i].bmp.Dispose(); } catch { } retired.RemoveAt(i); }
     }
 }

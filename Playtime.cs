@@ -31,6 +31,7 @@ public class PlayTracker
 
     public bool IsRunning(string id) => active.ContainsKey(id);
     public void Kick() { timer.Stop(); timer.Interval = 3000; timer.Start(); }
+    public void Stop() { timer.Stop(); timer.Dispose(); }
 
     static readonly string[] BadRoots =
     {
@@ -64,6 +65,7 @@ public class PlayTracker
         {
             var dirs = app.Lib.Games.Select(g => (g.Id, dir: GameDir(g))).Where(x => x.dir != null).ToList();
             var paths = await Task.Run(RunningPaths);
+            if (app.IsDisposed) return;
             var now = DateTime.Now;
             double delta = Math.Min(15, (now - lastTick).TotalSeconds);
             lastTick = now;
@@ -97,7 +99,7 @@ public class PlayTracker
             foreach (var id in stopped) Stopped?.Invoke(id);
             if ((now - lastSave).TotalSeconds > 60 && active.Count > 0) { app.Lib.Save(); lastSave = now; }
         }
-        catch { }
+        catch (Exception e) { Log.Error("حساب وقت اللعب", e); }
         finally { busy = false; }
     }
 
