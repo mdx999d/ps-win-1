@@ -28,6 +28,7 @@ public class MainForm : Form
 
     public MainForm()
     {
+        Theme.Apply(Lib.Settings.GetValueOrDefault(Opt.Theme));
         Theme.StyleForm(this);
         Text = Program.Title;
         float s = DeviceDpi / 96f;
@@ -36,7 +37,7 @@ public class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
 
-        view = new HomeView(this) { Dock = DockStyle.Fill };
+        view = new HomeView(this) { Dock = DockStyle.Fill, Animations = Lib.On(Opt.Anim) };
         tracker = new PlayTracker(this);
         tracker.Changed += () => { RefreshItems(); };
         search = new TextBox
@@ -512,6 +513,42 @@ public class MainForm : Form
         if (save) Lib.SetOn(Opt.Fullscreen, on);
         view.Invalidate();
     }
+
+    // ================================================================ theme / animations
+    public void ApplyTheme(string key)
+    {
+        Lib.Settings[Opt.Theme] = key;
+        Lib.Save();
+        Theme.Apply(key);
+        BackColor = Theme.Bg;
+        view.BackColor = Theme.Bg;
+        search.BackColor = Theme.Card;
+        if (chatPanel != null) Recolor(chatPanel);
+        view.Invalidate();
+        // نعيد بناء صفحة الإعدادات بالألوان الجديدة (بعد ما يخلص حدث القائمة اللي غيّر الثيم)
+        OnUi(() =>
+        {
+            if (settingsPage == null) return;
+            bool vis = settingsPage.Visible;
+            Controls.Remove(settingsPage);
+            settingsPage.Dispose();
+            settingsPage = null;
+            if (vis) ShowSettings();
+        });
+    }
+
+    static void Recolor(Control c)
+    {
+        c.BackColor = Theme.Bg;
+        foreach (Control k in c.Controls)
+        {
+            if (k is WebView2) continue;
+            if (k is Button b) { b.BackColor = Theme.Card; b.FlatAppearance.MouseOverBackColor = Theme.CardHover; b.FlatAppearance.MouseDownBackColor = Theme.CardSel; }
+            else Recolor(k);
+        }
+    }
+
+    public void SetAnimations(bool on) { view.Animations = on; view.Invalidate(); }
 
     // ================================================================ settings page
     void PlaceSettings()

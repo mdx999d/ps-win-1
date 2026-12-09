@@ -9,12 +9,13 @@ public static class Opt
 {
     public const string AutoStart = "autostart", StartMin = "start_min", Fullscreen = "fullscreen", StartTab = "start_tab",
         Tray = "tray", MinOnPlay = "min_on_play", RestoreAfter = "restore_after", AutoScan = "auto_scan",
-        TrackTime = "track_time", SteamHours = "steam_hours", AutoArt = "auto_art", Pad = "pad", Ignored = "ignored";
+        TrackTime = "track_time", SteamHours = "steam_hours", AutoArt = "auto_art", Pad = "pad", Ignored = "ignored",
+        Theme = "theme", Anim = "anim";
 
     static readonly Dictionary<string, bool> Defaults = new()
     {
         [AutoStart] = true, [StartMin] = false, [Fullscreen] = true, [Tray] = false, [MinOnPlay] = true,
-        [RestoreAfter] = true, [AutoScan] = true, [TrackTime] = true, [SteamHours] = true, [AutoArt] = true, [Pad] = true,
+        [RestoreAfter] = true, [AutoScan] = true, [TrackTime] = true, [SteamHours] = true, [AutoArt] = true, [Pad] = true, [Anim] = true,
     };
 
     public static bool On(this Library lib, string key) =>
@@ -140,9 +141,16 @@ public class SettingsPage : Panel
 
         Title("الإعدادات", 20);
 
+        // ---------------------------------------------------------------- المظهر
+        Section("المظهر");
+        var c = Card();
+        ComboRow(c, "الثيم", "ألوان البرنامج: الخلفية، والتحديد، والأزرار.",
+            Theme.Presets.Select(p => (p.Key, p.Name)).ToArray(), Theme.Current, v => app.ApplyTheme(v));
+        ToggleRow(c, "حركات الواجهة", "تلاشي الخلفية وانزلاق المعلومات عند التنقّل بين الألعاب.", Opt.Anim, on => app.SetAnimations(on));
+
         // ---------------------------------------------------------------- عام
         Section("عام");
-        var c = Card();
+        c = Card();
         if (AutoStart.RunningFromTemp())
             Note(c, "⚠ البرنامج شغّال من داخل الملف المضغوط. فك الضغط وانقل PSWin.exe لمكان ثابت (مثل المستندات) عشان يشتغل مع الويندوز.");
         ToggleRow(c, "التشغيل مع بدء الويندوز", "يفتح PS Win تلقائياً لما تشغّل جهازك.", Opt.AutoStart, on => AutoStart.Apply(on));
@@ -191,7 +199,9 @@ public class SettingsPage : Panel
         ButtonRow(c, "نسخة احتياطية", "احفظ مكتبتك (الألعاب والساعات والتصنيفات) في ملف.", "حفظ…", Backup);
         ButtonRow(c, "استرجاع نسخة احتياطية", "رجّع مكتبتك من ملف حفظته قبل.", "استرجاع…", Restore);
         ButtonRow(c, "فتح مجلد البيانات", Library.AppDir, "فتح", () =>
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Library.AppDir}\"") { UseShellExecute = true }));
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{Library.AppDir}\"") { UseShellExecute = true }); } catch { }
+        });
         ButtonRow(c, "مسح المكتبة", "يحذف كل الألعاب من البرنامج (ملفات الألعاب ما تنحذف).", "مسح…", () =>
         {
             if (!Ui.YesNo("متأكد تبي تمسح كل الألعاب من المكتبة؟", app)) return;
@@ -293,7 +303,7 @@ public class SettingsPage : Panel
         var cb = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Side, ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat,
-            Width = (int)(150 * S), Anchor = AnchorStyles.Left, RightToLeft = RightToLeft.Yes, Margin = new Padding((int)(8 * S)),
+            Width = (int)(190 * S), Anchor = AnchorStyles.Left, RightToLeft = RightToLeft.Yes, Margin = new Padding((int)(8 * S)),
         };
         foreach (var it in items) cb.Items.Add(it.label);
         cb.SelectedIndex = Math.Max(0, Array.FindIndex(items, i => i.key == current));
@@ -331,7 +341,8 @@ public class SettingsPage : Panel
         };
         if (d.ShowDialog(app) != DialogResult.OK) return;
         app.Lib.Save();
-        File.Copy(Library.DataFile, d.FileName, true);
+        try { File.Copy(Library.DataFile, d.FileName, true); }
+        catch (Exception e) { Ui.Error("تعذّر حفظ النسخة الاحتياطية:\n" + e.Message, app); return; }
         Ui.Info("تم حفظ النسخة الاحتياطية ✔", app);
     }
 

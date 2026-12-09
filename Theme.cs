@@ -5,18 +5,42 @@ namespace GameLauncher;
 
 public static class Theme
 {
-    public static readonly Color Bg = ColorTranslator.FromHtml("#15171c");
-    public static readonly Color Side = ColorTranslator.FromHtml("#1c1f26");
-    public static readonly Color Card = ColorTranslator.FromHtml("#242832");
-    public static readonly Color CardHover = ColorTranslator.FromHtml("#2e3340");
-    public static readonly Color CardSel = ColorTranslator.FromHtml("#33415e");
+    // الألوان تتغيّر حسب الثيم المختار (Theme.Apply)
+    public static Color Bg, Side, Card, CardHover, CardSel, Accent, AccentDark;
+    /// <summary>لون التحديد: إطار اللعبة المحددة، الخط تحت التبويبة، الفلتر المختار، زر التشغيل.</summary>
+    public static Color Hi, HiText;
     public static readonly Color Text = ColorTranslator.FromHtml("#e8eaf0");
     public static readonly Color Muted = ColorTranslator.FromHtml("#8a90a0");
-    public static readonly Color Accent = ColorTranslator.FromHtml("#4f8cff");
-    public static readonly Color AccentDark = ColorTranslator.FromHtml("#3a6fd8");
     public static readonly Color Danger = ColorTranslator.FromHtml("#e05555");
     public static readonly Color Gold = ColorTranslator.FromHtml("#f5c542");
     public static readonly Color Green = ColorTranslator.FromHtml("#2fb36a");
+
+    public record Preset(string Key, string Name, string Bg, string Side, string Card, string CardHover, string CardSel,
+        string Accent, string AccentDark, string Hi, string HiText);
+
+    public static readonly Preset[] Presets =
+    {
+        new("ps", "بلايستيشن (الأصلي)", "#15171c", "#1c1f26", "#242832", "#2e3340", "#33415e", "#4f8cff", "#3a6fd8", "#ffffff", "#000000"),
+        new("oled", "أسود OLED", "#000000", "#0a0a0a", "#151515", "#222222", "#2c2c2c", "#3ea6ff", "#2b86d6", "#ffffff", "#000000"),
+        new("blue", "أزرق ليلي", "#0b1424", "#101c31", "#16253f", "#1e3152", "#264066", "#38bdf8", "#0ea5e9", "#38bdf8", "#04121f"),
+        new("purple", "بنفسجي نيون", "#120c1e", "#1a1229", "#241a38", "#2f2348", "#3d2d5e", "#a855f7", "#8b3fd9", "#d8b4fe", "#1a0b2e"),
+        new("red", "أحمر", "#170d0f", "#201214", "#2c181b", "#3a2024", "#4a272c", "#e5484d", "#c23a3f", "#ff6b6f", "#ffffff"),
+        new("green", "أخضر زمردي", "#0c1512", "#111d19", "#182922", "#20352d", "#29443a", "#22c55e", "#16a34a", "#4ade80", "#052e16"),
+        new("gold", "ذهبي رملي", "#15120c", "#1d1911", "#29231a", "#352d21", "#43392a", "#e0b84f", "#c49b33", "#f5c542", "#2a2000"),
+    };
+
+    public static string Current { get; private set; } = "ps";
+
+    public static void Apply(string? key)
+    {
+        var p = Presets.FirstOrDefault(x => x.Key == key) ?? Presets[0];
+        Current = p.Key;
+        Color C(string h) => ColorTranslator.FromHtml(h);
+        Bg = C(p.Bg); Side = C(p.Side); Card = C(p.Card); CardHover = C(p.CardHover); CardSel = C(p.CardSel);
+        Accent = C(p.Accent); AccentDark = C(p.AccentDark); Hi = C(p.Hi); HiText = C(p.HiText);
+    }
+
+    static Theme() => Apply("ps");
 
     public static readonly Color[] Placeholders =
         new[] { "#5b6ee1", "#e15b8f", "#2fb39a", "#e1a95b", "#8e5be1", "#5bb5e1", "#d1584a", "#6aa84f", "#c27ba0", "#3d85c6" }
@@ -253,8 +277,9 @@ public static class Images
                     bmp = ic.ToBitmap();
                     DestroyIcon(h[0]);
                 }
-                else
+                else if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
+                    // ملف exe بدون أيقونة خاصة فيه يعطي أيقونة ويندوز العامة، فما نستخدمها
                     using var ic = Icon.ExtractAssociatedIcon(path);
                     if (ic != null) { using var big = new Icon(ic, size, size); bmp = big.ToBitmap(); }
                 }

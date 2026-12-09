@@ -10,7 +10,7 @@ namespace GameLauncher;
 /// </summary>
 public static class Art
 {
-    public const int Version = 2;
+    public const int Version = 3;   // رفع الرقم يخلي البرنامج يعيد محاولة جلب الصور الناقصة
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     public static string Dir => Path.Combine(Library.AppDir, "art");
 
@@ -48,7 +48,7 @@ public static class Art
         var m = Regex.Match(g.Target ?? "", @"steam://rungameid/(\d+)");
         if (m.Success) id = m.Groups[1].Value;
         id ??= await SearchSteam(g.Name);
-        if (id == null) return false;
+        if (id == null) return LocalArt(g, force);
         g.SteamAppId = id;
         Directory.CreateDirectory(Dir);
 
@@ -88,6 +88,17 @@ public static class Art
                     ?? await Download(id, "logo.png", "logo");
             if (p != null) { g.Logo = p; changed = true; }
         }
+        return LocalArt(g, false) | changed;
+    }
+
+    /// <summary>يكمّل الصور الناقصة من ملفات اللعبة نفسها (ألعاب Xbox / Game Pass).</summary>
+    static bool LocalArt(Game g, bool force)
+    {
+        if (g.Source != "xbox") return false;
+        var (cover, hero) = Detect.XboxArt(g.WorkDir);
+        bool changed = false;
+        if (cover != null && (force || !File.Exists(g.Cover))) { g.Cover = cover; changed = true; }
+        if (hero != null && (force || !File.Exists(g.Hero))) { g.Hero = hero; changed = true; }
         return changed;
     }
 

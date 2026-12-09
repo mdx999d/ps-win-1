@@ -228,15 +228,63 @@ public static partial class Detect
                 var aumid = startApps.FirstOrDefault(a => identity != "" && a.StartsWith(identity + "_", StringComparison.OrdinalIgnoreCase));
                 var target = aumid != null ? @"shell:AppsFolder\" + aumid : exe;
                 if (target == "") continue;
+                var (cover, hero) = XboxArt(content);
                 res.Add(new Game
                 {
                     Name = display, Target = target, Source = "xbox", Category = "Xbox", WorkDir = content,
-                    IconPath = File.Exists(exe) ? exe : "",
+                    IconPath = File.Exists(exe) ? exe : "", Cover = cover ?? "", Hero = hero ?? "",
                 });
             }
             catch { }
         }
         return res;
+    }
+
+    /// <summary>
+    /// صور لعبة Xbox / Game Pass من ملفاتها على جهازك (الشعار المربع وصورة شاشة البداية)،
+    /// تُستخدم لما ما نلقى صور اللعبة في Steam.
+    /// </summary>
+    public static (string? cover, string? hero) XboxArt(string contentDir)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(contentDir) || !Directory.Exists(contentDir)) return (null, null);
+            var cfg = new[] { Path.Combine(contentDir, "MicrosoftGame.config"), Path.Combine(contentDir, "Content", "MicrosoftGame.config") }
+                .FirstOrDefault(File.Exists);
+            if (cfg == null) return (null, null);
+            var dir = Path.GetDirectoryName(cfg)!;
+            var sv = XDocument.Load(cfg).Descendants().FirstOrDefault(e => e.Name.LocalName == "ShellVisuals");
+            if (sv == null) return (null, null);
+            string? Img(params string[] attrs)
+            {
+                string? best = null; long bestLen = 0;
+                foreach (var a in attrs)
+                {
+                    var rel = sv.Attribute(a)?.Value;
+                    if (string.IsNullOrWhiteSpace(rel)) continue;
+                    foreach (var f in ImageVariants(Path.Combine(dir, rel.Replace('/', '\\'))))
+                    {
+                        var len = new FileInfo(f).Length;
+                        if (len > bestLen) { best = f; bestLen = len; }
+                    }
+                    if (best != null) return best;   // نلتزم بالترتيب: الأكبر أولاً
+                }
+                return best;
+            }
+            return (Img("Square480x480Logo", "Square150x150Logo", "StoreLogo"), Img("SplashScreenImage"));
+        }
+        catch { return (null, null); }
+    }
+
+    /// <summary>الملف نفسه أو نسخه بأحجام مختلفة مثل Logo.scale-200.png.</summary>
+    static IEnumerable<string> ImageVariants(string path)
+    {
+        if (File.Exists(path)) yield return path;
+        var d = Path.GetDirectoryName(path);
+        if (d == null || !Directory.Exists(d)) yield break;
+        string[] files;
+        try { files = Directory.GetFiles(d, Path.GetFileNameWithoutExtension(path) + ".*" + Path.GetExtension(path)); } catch { yield break; }
+        foreach (var f in files) yield return f;
     }
 
     static List<string> GetStartApps()
