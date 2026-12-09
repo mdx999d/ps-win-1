@@ -189,8 +189,8 @@ public class MainForm : Form
         if (m == ViewMode.Chat) { HideSearch(); ShowChat(); }
         else if (chatPanel != null) chatPanel.Visible = false;
         if (m == ViewMode.Settings) { HideSearch(); ShowSettings(); }
-        if (m == ViewMode.Stats) HideSearch();
         else if (settingsPage != null) settingsPage.Visible = false;
+        if (m == ViewMode.Stats) HideSearch();
         RefreshItems();
         view.SetMode(m, prev);
     }
@@ -631,15 +631,24 @@ public class MainForm : Form
 
     void ShowSettings()
     {
-        if (settingsPage == null)
+        try
         {
-            settingsPage = new SettingsPage(this);
-            Controls.Add(settingsPage);
+            if (settingsPage == null)
+            {
+                settingsPage = new SettingsPage(this);
+                Controls.Add(settingsPage);
+            }
+            PlaceSettings();
+            settingsPage.Visible = true;
+            settingsPage.BringToFront();
+            settingsPage.Focus();
         }
-        PlaceSettings();
-        settingsPage.Visible = true;
-        settingsPage.BringToFront();
-        settingsPage.Focus();
+        catch (Exception e)
+        {
+            Log.Error("ShowSettings", e);
+            if (settingsPage != null) { Controls.Remove(settingsPage); settingsPage.Dispose(); settingsPage = null; }
+            Ui.Error("تعذّر فتح الإعدادات:\n" + e.Message, this);
+        }
     }
 
     public async void RefetchAllArt()

@@ -55,6 +55,6 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 ```
 
 ## نشر إصدار جديد
-من صفحة **Releases** اضغط **Draft a new release**، اكتب tag جديد بنفس رقم الإصدار في `GameLauncher.csproj` مثل `v1.4.0`، واضغط **Publish release**. GitHub Actions يبني البرنامج تلقائياً ويضيف `PSWin.zip` للإصدار خلال دقائق.
+من صفحة **Releases** اضغط **Draft a new release**، اكتب tag جديد بنفس رقم الإصدار في `GameLauncher.csproj` مثل `v1.4.1`، واضغط **Publish release**. GitHub Actions يبني البرنامج تلقائياً ويضيف `PSWin.zip` للإصدار خلال دقائق.
 
-التحديث التلقائي داخل البرنامج يقرأ رقم الـ tag، فلازم يكون بالشكل `v1.4.0` (مو `ps` أو `2`).
+التحديث التلقائي داخل البرنامج يقرأ رقم الـ tag، فلازم يكون بالشكل `v1.4.1` (مو `ps` أو `2`).

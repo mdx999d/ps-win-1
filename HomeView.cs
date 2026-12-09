@@ -57,6 +57,9 @@ public class HomeView : Control
     readonly Font fIconTab = new("Segoe MDL2 Assets", 15);
     readonly Font fStatV = Theme.F(15, FontStyle.Bold);
     readonly Font fStatL = Theme.F(9);
+    readonly Font fStatVBig = Theme.F(22, FontStyle.Bold);
+    readonly Font fStatLBig = Theme.F(11.5f);
+    readonly Font fStatSmallBig = Theme.F(10);
     readonly Font fH1 = Theme.F(24, FontStyle.Bold);
 
     const string IcoSearch = "", IcoAdd = "", IcoSync = "", IcoFolder = "",
@@ -897,8 +900,17 @@ public class HomeView : Control
         if (accent != null)
             using (var ab = new SolidBrush(accent.Value)) g.FillRectangle(ab, r.Right - P(4), r.Y + P(14), P(3), r.Height - P(28));
         var flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
-        TextRenderer.DrawText(g, label, fStatL, new Rectangle(r.X + P(10), r.Y + P(12), r.Width - P(24), P(20)), Color.FromArgb(200, 215, 220, 230), flags);
-        TextRenderer.DrawText(g, value, fStatV, new Rectangle(r.X + P(8), r.Y + P(32), r.Width - P(22), P(32)), Color.White, flags);
+        bool big = r.Height >= P(96);
+        if (big)
+        {
+            TextRenderer.DrawText(g, label, fStatLBig, new Rectangle(r.X + P(12), r.Y + P(16), r.Width - P(30), P(26)), Color.FromArgb(210, 215, 220, 230), flags);
+            TextRenderer.DrawText(g, value, fStatVBig, new Rectangle(r.X + P(10), r.Y + P(46), r.Width - P(28), P(46)), Color.White, flags | TextFormatFlags.VerticalCenter);
+        }
+        else
+        {
+            TextRenderer.DrawText(g, label, fStatL, new Rectangle(r.X + P(10), r.Y + P(12), r.Width - P(24), P(20)), Color.FromArgb(200, 215, 220, 230), flags);
+            TextRenderer.DrawText(g, value, fStatV, new Rectangle(r.X + P(8), r.Y + P(32), r.Width - P(22), P(32)), Color.White, flags);
+        }
     }
 
     /// <summary>أعمدة لعب آخر n يوم (اليوم على اليمين).</summary>
@@ -907,11 +919,17 @@ public class HomeView : Control
         using (var p = Theme.Round(r, P(12)))
         using (var b = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
             g.FillPath(b, p);
-        TextRenderer.DrawText(g, title, fStatL, new Rectangle(r.X + P(12), r.Y + P(10), r.Width - P(24), P(20)), Color.FromArgb(200, 215, 220, 230),
+        bool big = r.Height >= P(150);
+        TextRenderer.DrawText(g, title, big ? fStatLBig : fStatL, new Rectangle(r.X + P(14), r.Y + P(12), r.Width - P(28), P(26)), Color.FromArgb(210, 215, 220, 230),
             TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.SingleLine);
         var vals = Enumerable.Range(0, days).Select(i => secs(DateTime.Today.AddDays(-i))).ToArray();
         double max = Math.Max(1800, vals.Max());
-        var area = new Rectangle(r.X + P(14), r.Y + P(36), r.Width - P(28), r.Height - P(58));
+        var small = big ? fStatSmallBig : fSmall;
+        // أعلى قيمة فوق الرسم
+        if (vals.Max() > 0)
+            TextRenderer.DrawText(g, "الأعلى: " + Util.FmtHours(vals.Max()), small, new Rectangle(r.X + P(14), r.Y + P(12), r.Width / 2, P(26)), Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+        var area = new Rectangle(r.X + P(16), r.Y + P(big ? 46 : 36), r.Width - P(32), r.Height - P(big ? 74 : 58));
         float bw = (float)area.Width / days;
         using var on = new SolidBrush(Theme.Hi);
         using var off = new SolidBrush(Color.FromArgb(45, 255, 255, 255));
@@ -922,14 +940,17 @@ public class HomeView : Control
             using var path = Theme.Round(br, Math.Min(br.Width / 2, P(3)));
             g.FillPath(vals[i] > 0 ? on : off, path);
         }
-        TextRenderer.DrawText(g, "اليوم", fSmall, new Rectangle(area.Right - P(60), area.Bottom + P(4), P(60), P(16)), Theme.Muted, TextFormatFlags.Right);
-        TextRenderer.DrawText(g, $"قبل {days - 1} يوم", fSmall, new Rectangle(area.X, area.Bottom + P(4), P(90), P(16)), Theme.Muted, TextFormatFlags.Left);
+        TextRenderer.DrawText(g, "اليوم", small, new Rectangle(area.Right - P(80), area.Bottom + P(5), P(80), P(20)), Theme.Muted, TextFormatFlags.Right);
+        TextRenderer.DrawText(g, $"قبل {days - 1} يوم", small, new Rectangle(area.X, area.Bottom + P(5), P(120), P(20)), Theme.Muted, TextFormatFlags.Left);
     }
 
     /// <summary>إحصائيات اللعبة المحددة تحت أزرارها (تتغيّر مع كل لعبة).</summary>
     void DrawGameStats(Graphics g, Game game, int top, int bottom)
     {
-        int cw = P(156), ch = P(76), gap = P(12);
+        // مقاسات كبيرة، ونصغّر لو المكان ما يكفي
+        int cw = P(230), ch = P(108), gap = P(14);
+        if (bottom - top < ch) { cw = P(190); ch = P(86); }
+        if (bottom - top < ch) { cw = P(156); ch = P(76); gap = P(12); }
         if (bottom - top < ch) return;
         app.RequestSize(game);
         int sessions = Math.Max(game.Sessions, game.Launches);
@@ -956,10 +977,10 @@ public class HomeView : Control
         }
         int usedRows = (shown + perRow - 1) / perRow;
         int cy = top + usedRows * (ch + gap);
-        int chartH = P(130);
-        if (bottom - cy >= chartH && game.Daily.Count > 0)
+        int chartH = Math.Min(P(220), bottom - cy);
+        if (chartH >= P(110) && game.Daily.Count > 0)
         {
-            int w = Math.Min(avail, P(14 * 38 + 28));
+            int w = Math.Min(avail, Math.Max(P(14 * 52 + 32), Math.Min(perRow, cards.Count) * (cw + gap) - gap));
             DayBars(g, new Rectangle(x - w, cy, w, chartH), d => game.Daily.GetValueOrDefault(Game.Day(d)), 14, "لعبك آخر أسبوعين");
         }
     }
@@ -982,7 +1003,7 @@ public class HomeView : Control
             ("🎮  عدد الألعاب", games.Count(gm => !gm.Missing).ToString()),
             ("🏆  لعبة الشهر", topMonth?.Name ?? "—"),
         };
-        int cw = P(190), ch = P(80), gap = P(14), avail = x - P(40);
+        int cw = P(250), ch = P(112), gap = P(16), avail = x - P(40);
         int perRow = Math.Max(1, (avail + gap) / (cw + gap));
         for (int i = 0; i < cards.Length; i++)
         {
@@ -992,7 +1013,7 @@ public class HomeView : Control
         y += ((cards.Length + perRow - 1) / perRow) * (ch + gap) + P(10);
 
         // الرسم: آخر 30 يوم
-        int chartW = Math.Min(avail, P(900)), chartH = P(170);
+        int chartW = Math.Min(avail, P(1100)), chartH = P(240);
         if (Height - y > chartH + P(40))
         {
             DayBars(g, new Rectangle(x - chartW, y, chartW, chartH), d => games.Sum(gm => gm.Daily.GetValueOrDefault(Game.Day(d))), 30, "ساعات اللعب آخر 30 يوم");
