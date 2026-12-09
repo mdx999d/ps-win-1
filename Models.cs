@@ -54,21 +54,43 @@ public class Library
 
     public Library() => Load();
 
+    static readonly string BackupFile = DataFile + ".bak";
+    bool saveErrorShown;
+
+    static LibraryData? Read(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("الملف فاضي");
+        return JsonSerializer.Deserialize<LibraryData>(text, JsonOpts) ?? throw new InvalidDataException("الملف غير صالح");
+    }
+
     public void Load()
     {
+        LibraryData? data = null;
         try
         {
-            if (!File.Exists(DataFile)) return;
-            var data = JsonSerializer.Deserialize<LibraryData>(File.ReadAllText(DataFile), JsonOpts);
-            if (data != null)
-            {
-                Games = data.Games ?? new();
-                Settings = data.Settings ?? new();
-            }
+            data = Read(DataFile);
+            // نسخة احتياطية من آخر مكتبة سليمة، مرة وحدة عند كل فتح
+            if (data != null) try { File.Copy(DataFile, BackupFile, true); } catch { }
         }
-        catch
+        catch (Exception e)
         {
-            try { File.Copy(DataFile, DataFile + ".broken", true); } catch { }
+            // الملف خربان (مثلاً انطفى الجهاز وهو يحفظ): نحتفظ بنسخة منه ونرجع لآخر نسخة سليمة
+            Log.Error("قراءة المكتبة", e);
+            try { File.Copy(DataFile, $"{DataFile}.broken-{DateTime.Now:yyyyMMdd-HHmmss}", true); } catch { }
+            try { data = Read(BackupFile); if (data != null) Log.Info("تم استرجاع المكتبة من النسخة الاحتياطية"); }
+            catch (Exception e2) { Log.Error("قراءة النسخة الاحتياطية", e2); }
+        }
+        if (data == null) return;
+        Games = (data.Games ?? new()).Where(g => g != null).ToList();
+        Settings = data.Settings ?? new();
+        foreach (var g in Games)
+        {
+            // حقول ناقصة في ملف قديم أو معدّل يدوياً ما تطيّح البرنامج
+            if (string.IsNullOrEmpty(g.Id)) g.Id = Guid.NewGuid().ToString("N");
+            g.Name ??= ""; g.Target ??= ""; g.Args ??= ""; g.WorkDir ??= ""; g.Category ??= "";
+            g.Cover ??= ""; g.IconPath ??= ""; g.Hero ??= ""; g.Logo ??= ""; g.SteamAppId ??= ""; g.Source ??= "manual";
         }
     }
 
@@ -78,11 +100,20 @@ public class Library
         {
             Directory.CreateDirectory(AppDir);
             var tmp = DataFile + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(new LibraryData { Games = Games, Settings = Settings }, JsonOpts));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new LibraryData { Games = Games, Settings = Settings }, JsonOpts);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes);
+                fs.Flush(true);   // نتأكد إن الملف انكتب فعلاً على القرص قبل ما نستبدل القديم
+            }
             File.Move(tmp, DataFile, true);
+            saveErrorShown = false;
         }
         catch (Exception e)
         {
+            Log.Error("حفظ المكتبة", e);
+            if (saveErrorShown) return;   // رسالة وحدة بس، مو مع كل محاولة حفظ
+            saveErrorShown = true;
             Ui.Error("تعذّر حفظ المكتبة:\n" + e.Message);
         }
     }
