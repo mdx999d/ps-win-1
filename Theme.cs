@@ -286,8 +286,58 @@ public static class Images
             }
         }
         catch { bmp = null; }
+        if (bmp != null && IsGeneric(bmp)) { bmp.Dispose(); bmp = null; }   // أيقونة ويندوز العامة = ما فيه أيقونة
         Icons[key] = bmp;
         return bmp;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct SHSTOCKICONINFO
+    {
+        public uint cbSize; public IntPtr hIcon; public int iSysIconIndex; public int iIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szPath;
+    }
+    [DllImport("shell32.dll")] static extern int SHGetStockIconInfo(uint siid, uint flags, ref SHSTOCKICONINFO info);
+
+    static Bitmap? generic;
+    static bool genericTried;
+
+    /// <summary>هل الأيقونة هي أيقونة البرامج العامة في ويندوز (نافذة زرقاء)؟</summary>
+    static bool IsGeneric(Bitmap bmp)
+    {
+        try
+        {
+            if (!genericTried)
+            {
+                genericTried = true;
+                var info = new SHSTOCKICONINFO { cbSize = (uint)Marshal.SizeOf<SHSTOCKICONINFO>() };
+                if (SHGetStockIconInfo(2 /* SIID_APPLICATION */, 0x100 /* SHGSI_ICON */, ref info) == 0 && info.hIcon != IntPtr.Zero)
+                {
+                    using (var ic = Icon.FromHandle(info.hIcon)) using (var tb = ic.ToBitmap()) generic = Small(tb);
+                    DestroyIcon(info.hIcon);
+                }
+            }
+            if (generic == null) return false;
+            using var a = Small(bmp);
+            long diff = 0;
+            for (int y = 0; y < 24; y++)
+                for (int x = 0; x < 24; x++)
+                {
+                    Color p = a.GetPixel(x, y), q = generic.GetPixel(x, y);
+                    diff += Math.Abs(p.R - q.R) + Math.Abs(p.G - q.G) + Math.Abs(p.B - q.B) + Math.Abs(p.A - q.A);
+                }
+            return diff / (24 * 24) < 24;   // متطابقة تقريباً
+        }
+        catch { return false; }
+    }
+
+    static Bitmap Small(Image src)
+    {
+        var b = new Bitmap(24, 24);
+        using var g = Graphics.FromImage(b);
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.DrawImage(src, 0, 0, 24, 24);
+        return b;
     }
 }
 

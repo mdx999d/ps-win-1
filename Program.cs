@@ -6,6 +6,7 @@ static class Program
     public static Icon? AppIcon;
     public static bool FromStartup;
     public static event Action? ShowRequested;
+    public static event Action? QuitRequested;
 
     [STAThread]
     static void Main(string[] args)
@@ -19,20 +20,28 @@ static class Program
         };
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("مهمة خلفية", e.Exception); e.SetObserved(); };
 
+        // لازم قبل أي نافذة أو رسالة
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
         Unblock();
         FromStartup = args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         using var mutex = new Mutex(true, "GameLauncher_SingleInstance_7f3a", out bool first);
         using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "PSWin_ShowWindow_7f3a");
+        using var quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "PSWin_Quit_7f3a");
         if (!first)
         {
-            showEvent.Set();   // البرنامج مفتوح: نطلّعه قدّامك بدل نسخة ثانية
-            return;
+            // نسخة ثانية (أقدم أو من مكان ثاني) شغّالة؟ نقفلها ونكمّل بهذي، بدل ما تفتح القديمة وتحسب إن التحديث ما اشتغل
+            if (!ReplaceOther(quitEvent) || !TakeOver(mutex))
+            {
+                showEvent.Set();   // نفس البرنامج مفتوح: نطلّعه قدّامك بدل نسخة ثانية
+                return;
+            }
         }
         new Thread(() => { while (showEvent.WaitOne()) { try { ShowRequested?.Invoke(); } catch { } } }) { IsBackground = true }.Start();
+        new Thread(() => { while (quitEvent.WaitOne()) { try { QuitRequested?.Invoke(); } catch { } } }) { IsBackground = true }.Start();
 
-        Application.SetHighDpiMode(HighDpiMode.SystemAware);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => OnUiError(e.Exception);
 
@@ -47,6 +56,55 @@ static class Program
             Log.Error("فشل تشغيل الواجهة", e);
             Ui.Error("تعذّر تشغيل البرنامج:\n" + e.Message + "\n\nالتفاصيل في:\n" + Log.File);
         }
+    }
+
+    static Version MyVersion => typeof(Program).Assembly.GetName().Version ?? new Version(0, 0);
+
+    /// <summary>يقفل نسخة ثانية شغّالة من البرنامج إذا كانت أقدم أو من ملف ثاني (بعد ما يسأل). يرجع true إذا انقفلت.</summary>
+    static bool ReplaceOther(EventWaitHandle quitEvent)
+    {
+        try
+        {
+            var me = Environment.ProcessPath ?? "";
+            var self = Environment.ProcessId;
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+            {
+                using (p)
+                {
+                    if (p.Id == self) continue;
+                    string path;
+                    try
+                    {
+                        if (!p.ProcessName.Contains("PSWin", StringComparison.OrdinalIgnoreCase) &&
+                            !p.ProcessName.Equals(System.Diagnostics.Process.GetCurrentProcess().ProcessName, StringComparison.OrdinalIgnoreCase)) continue;
+                        path = p.MainModule?.FileName ?? "";
+                    }
+                    catch { continue; }
+                    if (path == "") continue;
+                    var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                    if (info.ProductName != Title) continue;
+                    Version.TryParse(info.FileVersion, out var other);
+                    bool samePath = string.Equals(path, me, StringComparison.OrdinalIgnoreCase);
+                    if (samePath && (other == null || other >= MyVersion)) return false;   // نفس البرنامج: نطلّعه بس
+
+                    var mine = $"{MyVersion.Major}.{MyVersion.Minor}.{MyVersion.Build}";
+                    var theirs = other == null ? "" : $" (الإصدار {other.Major}.{other.Minor}.{other.Build})";
+                    if (!Ui.YesNo($"فيه نسخة ثانية من PS Win شغّالة الحين{theirs}.\n\nنقفلها ونشغّل هذي النسخة ({mine})؟\nمكتبتك وساعاتك ما تتأثر.")) return false;
+                    quitEvent.Set();                       // النسخ الجديدة تقفل نفسها بهدوء وتحفظ
+                    if (!p.WaitForExit(4000)) { p.Kill(); p.WaitForExit(4000); }   // النسخ القديمة ما تفهم الطلب
+                    Log.Info($"تم استبدال نسخة شغّالة: {path}");
+                    return true;
+                }
+            }
+        }
+        catch (Exception e) { Log.Error("استبدال النسخة الشغّالة", e); }
+        return false;
+    }
+
+    static bool TakeOver(Mutex mutex)
+    {
+        try { return mutex.WaitOne(5000); }
+        catch (AbandonedMutexException) { return true; }   // النسخة القديمة انقفلت بالقوة: القفل صار لنا
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

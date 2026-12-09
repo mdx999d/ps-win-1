@@ -115,6 +115,7 @@ public class MainForm : Form
             Log.Info("إغلاق");
         };
         Program.ShowRequested += () => OnUi(ShowFromBackground);
+        Program.QuitRequested += () => OnUi(() => { reallyExit = true; Close(); });
     }
 
     // ================================================================ data → view
