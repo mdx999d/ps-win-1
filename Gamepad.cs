@@ -17,12 +17,32 @@ public class Gamepad : IDisposable
 
     [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern int Get14(int i, out XInputState s);
     [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")] static extern int Get910(int i, out XInputState s);
+    // نسخة مخفية من XInputGetState تقرأ زر Xbox (Guide) كمان
+    [DllImport("xinput1_4.dll", EntryPoint = "#100")] static extern int GetEx(int i, out XInputState s);
+    [StructLayout(LayoutKind.Sequential)] struct BatteryInfo { public byte Type, Level; }
+    [DllImport("xinput1_4.dll")] static extern int XInputGetBatteryInformation(int i, byte devType, out BatteryInfo b);
+    bool noEx;
+    DateTime nextBattery;
+    string xBattery = "";
 
     public const ushort Up = 0x1, Down = 0x2, Left = 0x4, Right = 0x8, Start = 0x10, Back = 0x20,
-        LB = 0x100, RB = 0x200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
+        LB = 0x100, RB = 0x200, Guide = 0x400, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
 
     public event Action<ushort>? Pressed;
+    /// <summary>زر PS أو زر Xbox: يشتغل حتى لو البرنامج بالخلفية.</summary>
+    public event Action? GuidePressed;
     public string Connected => xConnected >= 0 ? "Xbox" : PsPad.Name ?? "";
+
+    /// <summary>نص البطارية مثل "80%" أو "⚡ 60%" (فاضي إذا ما نعرف).</summary>
+    public string Battery
+    {
+        get
+        {
+            if (xConnected >= 0) return xBattery;
+            if (PsPad.Name == null || PsPad.Battery < 0) return "";
+            return (PsPad.Charging ? "⚡ " : "") + PsPad.Battery + "%";
+        }
+    }
 
     readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
     ushort prev;
@@ -41,7 +61,15 @@ public class Gamepad : IDisposable
     {
         s = default;
         if (xDead) return false;
-        try { return (use910 ? Get910(i, out s) : Get14(i, out s)) == 0; }
+        try
+        {
+            if (!use910 && !noEx)
+            {
+                try { return GetEx(i, out s) == 0; }
+                catch (EntryPointNotFoundException) { noEx = true; }
+            }
+            return (use910 ? Get910(i, out s) : Get14(i, out s)) == 0;
+        }
         catch (DllNotFoundException)
         {
             if (use910) { xDead = true; return false; }
@@ -60,8 +88,23 @@ public class Gamepad : IDisposable
             for (int i = 0; i < 4; i++) if (XRead(i, out _)) { xConnected = i; break; }
             if (xConnected < 0) return 0;
         }
-        if (!XRead(xConnected, out var st)) { xConnected = -1; return 0; }
+        if (!XRead(xConnected, out var st)) { xConnected = -1; xBattery = ""; return 0; }
         ushort b = st.Pad.Buttons;
+        if (DateTime.Now >= nextBattery && !use910)
+        {
+            nextBattery = DateTime.Now.AddSeconds(10);
+            try
+            {
+                if (XInputGetBatteryInformation(xConnected, 0, out var bi) == 0)
+                    xBattery = bi.Type switch
+                    {
+                        1 => "",                                  // سلك
+                        2 or 3 => new[] { "فاضية", "منخفضة", "متوسطة", "ممتلئة" }[Math.Min(3, (int)bi.Level)],
+                        _ => "",
+                    };
+            }
+            catch { xBattery = ""; }
+        }
         const short dz = 16000;
         if (st.Pad.LX < -dz) b |= Left;
         if (st.Pad.LX > dz) b |= Right;
@@ -73,10 +116,11 @@ public class Gamepad : IDisposable
     void Poll()
     {
         ushort b = (ushort)(XButtons() | PsPad.Buttons);
+        ushort newly = (ushort)(b & ~prev);
+        if ((newly & Guide) != 0) GuidePressed?.Invoke();
 
         if (Form.ActiveForm is not MainForm) { prev = b; return; }
 
-        ushort newly = (ushort)(b & ~prev);
         const ushort dirs = Up | Down | Left | Right;
         foreach (ushort bit in new ushort[] { Up, Down, Left, Right, Start, Back, LB, RB, A, B, X, Y })
             if ((newly & bit) != 0) Pressed?.Invoke(bit);
@@ -100,6 +144,8 @@ static class PsPad
     static volatile int buttons;
     public static ushort Buttons => (ushort)buttons;
     public static volatile string? Name;
+    public static volatile int Battery = -1;
+    public static volatile bool Charging;
 
     static readonly HashSet<ushort> Ds4 = new() { 0x05C4, 0x09CC, 0x0BA0 };
     static readonly HashSet<ushort> Ds5 = new() { 0x0CE6, 0x0DF2 };
@@ -122,6 +168,7 @@ static class PsPad
             catch { }
             buttons = 0;
             Name = null;
+            Battery = -1;
             Thread.Sleep(2000);
         }
     }
@@ -176,6 +223,17 @@ static class PsPad
         if ((b2 & 0x02) != 0) r |= Gamepad.RB;    // R1
         if ((b2 & 0x10) != 0) r |= Gamepad.Back;  // Share / Create
         if ((b2 & 0x20) != 0) r |= Gamepad.Start; // Options
+        if (bb + 2 < n && (b[bb + 2] & 0x01) != 0) r |= Gamepad.Guide;   // زر PS
+
+        // البطارية: DualSense بعد الأزرار بـ 45 بايت، و DualShock 4 بـ 25 (تقرير كامل فقط)
+        bool full = !ds5 || id == 0x31 || !bt;
+        int bi = bb + (ds5 ? 45 : 25);
+        if (full && bi < n)
+        {
+            int v = b[bi], lvl = v & 0x0F;
+            if (ds5) { Battery = Math.Min(100, lvl * 10 + 5); Charging = (v >> 4) == 1; }
+            else { bool cable = (v & 0x10) != 0; Battery = Math.Min(100, lvl * 10); Charging = cable && lvl < 11; }
+        }
         if (b[lx] < 50) r |= Gamepad.Left;
         if (b[lx] > 205) r |= Gamepad.Right;
         if (b[ly] < 50) r |= Gamepad.Up;

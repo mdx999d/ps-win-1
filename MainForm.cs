@@ -28,6 +28,7 @@ public class MainForm : Form
 
     public MainForm()
     {
+        Theme.Apply(Lib.Settings.GetValueOrDefault(Opt.Theme));
         Theme.StyleForm(this);
         Text = Program.Title;
         float s = DeviceDpi / 96f;
@@ -36,7 +37,7 @@ public class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
 
-        view = new HomeView(this) { Dock = DockStyle.Fill };
+        view = new HomeView(this) { Dock = DockStyle.Fill, Animations = Lib.On(Opt.Anim) };
         tracker = new PlayTracker(this);
         tracker.Changed += () => { RefreshItems(); };
         search = new TextBox
@@ -55,6 +56,16 @@ public class MainForm : Form
         search.BringToFront();
 
         pad.Pressed += OnPad;
+        pad.GuidePressed += () =>
+        {
+            // زر PS / Xbox: يطلّع البرنامج قدّامك من أي مكان (حتى وأنت داخل لعبة)
+            if (!Lib.On(Opt.Pad) || !Lib.On(Opt.GuideButton)) return;
+            if (Form.ActiveForm == this && Visible && WindowState != FormWindowState.Minimized) { SetMode(ViewMode.Home); return; }
+            Sound.Select();
+            ShowFromBackground();
+        };
+        Sound.Enabled = Lib.On(Opt.Sounds);
+        Art.SgdbKey = Lib.Settings.GetValueOrDefault(Opt.SgdbKey) ?? "";
         tracker.Stopped += _ =>
         {
             if (minimizedForGame && Lib.On(Opt.RestoreAfter) && tracker.ActiveCount == 0) ShowFromBackground();
@@ -95,6 +106,8 @@ public class MainForm : Form
                 if (Lib.On(Opt.AutoScan)) AutoScan(); else StartArt();
             }
             UpdateTray();
+            ApplyMusic();
+            Updater.AutoCheck(this);
         };
         Resize += (_, _) => { PlaceSearch(); PlaceChat(); PlaceSettings(); };
         FormClosing += (_, e) =>
@@ -107,9 +120,15 @@ public class MainForm : Form
                 return;
             }
             Lib.Save();
+            tracker.Stop();
+            pad.Dispose();
+            Sound.StopMusic();
             tray.Visible = false;
+            tray.Dispose();
+            Log.Info("إغلاق");
         };
-        Program.ShowRequested += () => BeginInvoke(ShowFromBackground);
+        Program.ShowRequested += () => OnUi(ShowFromBackground);
+        Program.QuitRequested += () => OnUi(() => { reallyExit = true; Close(); });
     }
 
     // ================================================================ data → view
@@ -117,6 +136,7 @@ public class MainForm : Form
     {
         keepId ??= view.Current?.Id;
         IEnumerable<Game> q = Lib.Games;
+        if (Lib.On(Opt.HideMissing)) q = q.Where(g => !g.Missing);   // ألعاب انحذفت من الجهاز
         var chip = view.ActiveChip;
         if (chip == "fav") q = q.Where(g => g.Favorite);
         else if (chip == "recent") q = q.Where(g => g.LastPlayed > 0);
@@ -163,18 +183,52 @@ public class MainForm : Form
     public void SetSort(string key) { Lib.Sort = key; Lib.Save(); RefreshItems(); }
     public void SetMode(ViewMode m)
     {
+        var prev = view.Mode;
+        if (m != prev) Sound.Nav();
         view.Mode = m;
         if (m == ViewMode.Chat) { HideSearch(); ShowChat(); }
         else if (chatPanel != null) chatPanel.Visible = false;
         if (m == ViewMode.Settings) { HideSearch(); ShowSettings(); }
         else if (settingsPage != null) settingsPage.Visible = false;
+        if (m == ViewMode.Stats) HideSearch();
         RefreshItems();
-        view.SetMode(m);
+        view.SetMode(m, prev);
     }
     public void SwitchMode() => SetMode(view.Mode == ViewMode.Home ? ViewMode.Library : ViewMode.Home);
     public bool Fullscreen => fullscreen;
     public bool IsRunning(string id) => tracker.IsRunning(id);
     public string PadName => pad.Connected;
+    public string PadBattery => pad.Battery;
+
+    // ---- حجم اللعبة على القرص (يُحسب بالخلفية مرة بالأسبوع)
+    readonly HashSet<string> sizeBusy = new();
+    public bool SizePending(Game g) => sizeBusy.Contains(g.Id);
+    public void RequestSize(Game g)
+    {
+        if (sizeBusy.Contains(g.Id) || (g.SizeBytes > 0 && Util.Now - g.SizeAt < 7 * 86400) || (g.SizeAt > 0 && Util.Now - g.SizeAt < 86400)) return;
+        var dir = PlayTracker.GameDir(g);
+        if (dir == null) { g.SizeAt = Util.Now; return; }
+        sizeBusy.Add(g.Id);
+        Task.Run(() =>
+        {
+            long total = 0;
+            try
+            {
+                var opt = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", opt)) total += f.Length;
+            }
+            catch { }
+            OnUi(() => { sizeBusy.Remove(g.Id); g.SizeBytes = total; g.SizeAt = Util.Now; view.Invalidate(); });
+        });
+    }
+
+    /// <summary>من صفحة الإحصائيات: يفتح اللعبة في الرئيسية.</summary>
+    public void SelectGame(string id)
+    {
+        view.ActiveChip = "all";
+        SetMode(ViewMode.Home);
+        RefreshItems(id);
+    }
     public bool SearchVisible => search.Visible;
 
     void SetStatus(string s) { view.Status = s; view.Invalidate(); }
@@ -199,9 +253,9 @@ public class MainForm : Form
     void OnPad(ushort b)
     {
         if (!Lib.On(Opt.Pad)) return;
-        if (view.Mode is ViewMode.Chat or ViewMode.Settings)
+        if (view.Mode is ViewMode.Chat or ViewMode.Settings or ViewMode.Stats)
         {
-            if (b is Gamepad.B or Gamepad.X) SetMode(ViewMode.Home);
+            if (b is Gamepad.B or Gamepad.X) { Sound.Back(); SetMode(ViewMode.Home); }
             return;
         }
         if (search.Focused) view.Focus();
@@ -212,7 +266,7 @@ public class MainForm : Form
             case Gamepad.Up: view.Nav(0, -1); break;
             case Gamepad.Down: view.Nav(0, +1); break;
             case Gamepad.A: if (view.Current != null) Play(view.Current); break;
-            case Gamepad.B: if (view.Mode == ViewMode.Library) SetMode(ViewMode.Home); break;
+            case Gamepad.B: if (view.Mode == ViewMode.Library) { Sound.Back(); SetMode(ViewMode.Home); } break;
             case Gamepad.X: SwitchMode(); break;
             case Gamepad.Y: if (view.Current != null) ToggleFav(view.Current); break;
             case Gamepad.LB: case Gamepad.RB:
@@ -253,6 +307,7 @@ public class MainForm : Form
     // ================================================================ launching
     public void Play(Game g)
     {
+        Sound.Select();
         if (IsRunning(g.Id)) { Ui.Info($"«{g.Name}» تعمل الآن.", this); return; }
         var target = g.Target.Trim().Trim('"');
         g.LastPlayed = Util.Now;
@@ -303,6 +358,7 @@ public class MainForm : Form
         {
             t.Dispose();
             minimizedForGame = true;
+            Sound.PauseMusic();
             if (Lib.On(Opt.Tray)) { Hide(); UpdateTray(); }
             else WindowState = FormWindowState.Minimized;
         };
@@ -398,7 +454,10 @@ public class MainForm : Form
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             dir = Util.IsExe(g.Target) ? Path.GetDirectoryName(g.Target.Trim('"')) ?? "" : "";
         if (dir != "" && Directory.Exists(dir))
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); }
+            catch (Exception e) { Ui.Error("تعذّر فتح المجلد:\n" + e.Message, this); }
+        }
         else Ui.Info("لا يوجد مجلد معروف لهذه اللعبة.\nأضف «مجلد العمل» من خيار التعديل.", this);
     }
 
@@ -421,8 +480,11 @@ public class MainForm : Form
         if (d.ShowDialog(this) != DialogResult.OK) return;
         SetStatus("جارٍ فحص المجلد…");
         UseWaitCursor = true;
-        var found = await Task.Run(() => Detect.ScanFolder(d.SelectedPath));
-        UseWaitCursor = false;
+        List<Game> found;
+        try { found = await Task.Run(() => Detect.ScanFolder(d.SelectedPath)); }
+        catch (Exception e) { Log.Error("فحص المجلد", e); found = new(); }
+        finally { UseWaitCursor = false; }
+        if (IsDisposed) return;
         AddFound(found, "نتائج فحص المجلد");
     }
 
@@ -435,9 +497,11 @@ public class MainForm : Form
         List<Game> found;
         try
         {
-            found = await Task.Run(() => Detect.All(n => BeginInvoke(() => SetStatus($"جارٍ البحث في {n}…"))));
+            found = await Task.Run(() => Detect.All(n => OnUi(() => SetStatus($"جارٍ البحث في {n}…"))));
         }
+        catch (Exception e) { Log.Error("البحث عن الألعاب", e); found = new(); }
         finally { UseWaitCursor = false; importBusy = false; }
+        if (IsDisposed) return;
         AddFound(found, "الألعاب المثبتة على جهازك");
         SyncSteamHours();
     }
@@ -446,8 +510,10 @@ public class MainForm : Form
     public async void SyncSteamHours()
     {
         if (!Lib.On(Opt.SteamHours)) return;
-        var times = await Task.Run(PlayTracker.SteamPlaytimes);
-        if (times.Count == 0) return;
+        Dictionary<string, (long minutes, long last)> times;
+        try { times = await Task.Run(PlayTracker.SteamPlaytimes); }
+        catch (Exception e) { Log.Error("ساعات Steam", e); return; }
+        if (times.Count == 0 || IsDisposed) return;
         bool changed = false;
         foreach (var g in Lib.Games)
         {
@@ -466,6 +532,7 @@ public class MainForm : Form
     public void ShowFromBackground()
     {
         if (IsDisposed) return;
+        if (Lib.On(Opt.Music)) Sound.ResumeMusic();
         minimizedForGame = false;
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized)
@@ -499,6 +566,60 @@ public class MainForm : Form
         view.Invalidate();
     }
 
+    // ================================================================ theme / animations
+    public void ApplyTheme(string key)
+    {
+        Lib.Settings[Opt.Theme] = key;
+        Lib.Save();
+        Theme.Apply(key);
+        BackColor = Theme.Bg;
+        view.BackColor = Theme.Bg;
+        search.BackColor = Theme.Card;
+        if (chatPanel != null) Recolor(chatPanel);
+        view.Invalidate();
+        // نعيد بناء صفحة الإعدادات بالألوان الجديدة (بعد ما يخلص حدث القائمة اللي غيّر الثيم)
+        OnUi(() =>
+        {
+            if (settingsPage == null) return;
+            bool vis = settingsPage.Visible;
+            Controls.Remove(settingsPage);
+            settingsPage.Dispose();
+            settingsPage = null;
+            if (vis) ShowSettings();
+        });
+    }
+
+    static void Recolor(Control c)
+    {
+        c.BackColor = Theme.Bg;
+        foreach (Control k in c.Controls)
+        {
+            if (k is WebView2) continue;
+            if (k is Button b) { b.BackColor = Theme.Card; b.FlatAppearance.MouseOverBackColor = Theme.CardHover; b.FlatAppearance.MouseDownBackColor = Theme.CardSel; }
+            else Recolor(k);
+        }
+    }
+
+    public void SetAnimations(bool on) { view.Animations = on; view.Invalidate(); }
+
+    public void ExitForUpdate() { reallyExit = true; Close(); }
+
+    /// <summary>تشغيل/إيقاف الموسيقى حسب الإعدادات. يرجع false إذا ما فيه ملف صالح.</summary>
+    public bool ApplyMusic()
+    {
+        if (!Lib.On(Opt.Music)) { Sound.StopMusic(); return true; }
+        var f = Lib.Settings.GetValueOrDefault(Opt.MusicFile);
+        if (Sound.MusicOn && Sound.MusicFile == f) return true;
+        return Sound.StartMusic(f);
+    }
+
+    /// <summary>الثيم التلقائي غيّر ألوانه حسب اللعبة: نحدّث اللي يستخدمها.</summary>
+    public void ThemeColorsChanged()
+    {
+        view.Invalidate();
+        settingsPage?.Invalidate(true);
+    }
+
     // ================================================================ settings page
     void PlaceSettings()
     {
@@ -510,15 +631,24 @@ public class MainForm : Form
 
     void ShowSettings()
     {
-        if (settingsPage == null)
+        try
         {
-            settingsPage = new SettingsPage(this);
-            Controls.Add(settingsPage);
+            if (settingsPage == null)
+            {
+                settingsPage = new SettingsPage(this);
+                Controls.Add(settingsPage);
+            }
+            PlaceSettings();
+            settingsPage.Visible = true;
+            settingsPage.BringToFront();
+            settingsPage.Focus();
         }
-        PlaceSettings();
-        settingsPage.Visible = true;
-        settingsPage.BringToFront();
-        settingsPage.Focus();
+        catch (Exception e)
+        {
+            Log.Error("ShowSettings", e);
+            if (settingsPage != null) { Controls.Remove(settingsPage); settingsPage.Dispose(); settingsPage = null; }
+            Ui.Error("تعذّر فتح الإعدادات:\n" + e.Message, this);
+        }
     }
 
     public async void RefetchAllArt()
@@ -575,15 +705,46 @@ public class MainForm : Form
             int added = 0;
             foreach (var g in found)
                 if (!ignored.Contains(Opt.Key(g)) && Lib.Add(g)) added++;
-            if (added > 0)
+            int missingChanged = await MarkMissing(found);
+            if (added > 0 || missingChanged > 0)
             {
                 Lib.Save();
                 RefreshItems();
-                SetStatus($"✔ أُضيفت {added} لعبة جديدة تلقائياً");
+                if (added > 0) SetStatus($"✔ أُضيفت {added} لعبة جديدة تلقائياً");
             }
         }
-        catch { }
-        StartArt();
+        catch (Exception e) { Log.Error("البحث التلقائي", e); }
+        if (!IsDisposed) StartArt();
+    }
+
+    /// <summary>
+    /// يعلّم الألعاب اللي انحذفت من الجهاز (تختفي من المكتبة وتبقى ساعاتها لو رجعت).
+    /// ما نعتبرها محذوفة إلا إذا مجلدها اختفى فعلاً، أو لانشرها ما عاد يعرفها وهو يعرف ألعاب ثانية.
+    /// </summary>
+    async Task<int> MarkMissing(List<Game> found)
+    {
+        var keys = new HashSet<string>(found.Select(Opt.Key));
+        var sources = new HashSet<string>(found.Select(f => f.Source));
+        var list = Lib.Games.Select(g => (g, key: Opt.Key(g), dir: PlayTracker.GameDir(g), exe: Util.IsExe(g.Target) ? g.Target.Trim('"') : null)).ToList();
+        var states = await Task.Run(() => list.Select(x =>
+        {
+            bool? gone = null;   // null = ما نقدر نحكم
+            string? check = x.exe ?? x.dir;
+            if (check != null)
+            {
+                var root = Path.GetPathRoot(check);
+                if (!string.IsNullOrEmpty(root) && Directory.Exists(root))   // القرص موجود (مو هارد خارجي مفصول)
+                    gone = x.exe != null ? !File.Exists(x.exe) : !Directory.Exists(x.dir);
+            }
+            else if (x.g.Source is not ("manual" or "scan") && sources.Contains(x.g.Source))
+                gone = !keys.Contains(x.key);
+            if (keys.Contains(x.key)) gone = false;
+            return (x.g, gone);
+        }).ToList());
+        int changed = 0;
+        foreach (var (g, gone) in states)
+            if (gone != null && g.Missing != gone.Value) { g.Missing = gone.Value; changed++; }
+        return changed;
     }
 
     // ================================================================ Discord chat
@@ -640,9 +801,12 @@ public class MainForm : Form
             web = null;
             if (ex is WebView2RuntimeNotFoundException &&
                 Ui.YesNo("الدردشة تحتاج مكوّن Microsoft Edge WebView2 (مجاني وصغير).\nتبي تفتح صفحة التحميل؟", this))
-                Process.Start(new ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true });
+                try { Process.Start(new ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true }); } catch { }
             else if (ex is not WebView2RuntimeNotFoundException)
+            {
+                Log.Error("الدردشة", ex);
                 Ui.Error("تعذّر فتح الدردشة:\n" + ex.Message, this);
+            }
             SetMode(ViewMode.Home);
         }
     }
@@ -685,7 +849,7 @@ public class MainForm : Form
                     try { changed = await Art.Fetch(g); } catch { changed = false; g.ArtTried = true; }
                     if (changed)
                     {
-                        Lib.Save();
+                        if (i % 10 == 0) Lib.Save();   // الحفظ كل 10 ألعاب بدل كل لعبة (أخف على الجهاز)
                         view.Invalidate();
                     }
                     await Task.Delay(250);
@@ -695,6 +859,13 @@ public class MainForm : Form
             SetStatus("");
             RefreshItems();
         }
+        catch (Exception e) { Log.Error("تحميل الصور", e); }
         finally { artBusy = false; }
+    }
+
+    /// <summary>تنفيذ على واجهة البرنامج من أي خيط، وبأمان لو النافذة انقفلت.</summary>
+    void OnUi(Action a)
+    {
+        try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
     }
 }

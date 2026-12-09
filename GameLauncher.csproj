@@ -9,7 +9,7 @@
     <RootNamespace>GameLauncher</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Product>PS Win</Product>
-    <Version>1.2.0</Version>
+    <Version>1.4.1</Version>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>

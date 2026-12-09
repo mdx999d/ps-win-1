@@ -31,6 +31,7 @@ public class PlayTracker
 
     public bool IsRunning(string id) => active.ContainsKey(id);
     public void Kick() { timer.Stop(); timer.Interval = 3000; timer.Start(); }
+    public void Stop() { timer.Stop(); timer.Dispose(); }
 
     static readonly string[] BadRoots =
     {
@@ -41,7 +42,7 @@ public class PlayTracker
         Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
     };
 
-    static string? GameDir(Game g)
+    public static string? GameDir(Game g)
     {
         string? dir = null;
         if (Directory.Exists(g.WorkDir)) dir = g.WorkDir;
@@ -62,16 +63,23 @@ public class PlayTracker
         busy = true;
         try
         {
-            var dirs = app.Lib.Games.Select(g => (g.Id, dir: GameDir(g))).Where(x => x.dir != null).ToList();
-            var paths = await Task.Run(RunningPaths);
+            // فحص المجلدات والعمليات كله في الخلفية عشان ما يقطّع الواجهة كل 5 ثواني
+            var games = app.Lib.Games.Select(g => (g.Id, g.WorkDir, g.Target, g.Source)).ToList();
+            var running = await Task.Run(() =>
+            {
+                var paths = RunningPaths();
+                var set = new HashSet<string>();
+                foreach (var (id, workDir, target, source) in games)
+                {
+                    var dir = GameDir(new Game { WorkDir = workDir, Target = target, Source = source });
+                    if (dir != null && paths.Any(p => p.StartsWith(dir, StringComparison.OrdinalIgnoreCase))) set.Add(id);
+                }
+                return set;
+            });
+            if (app.IsDisposed) return;
             var now = DateTime.Now;
             double delta = Math.Min(15, (now - lastTick).TotalSeconds);
             lastTick = now;
-
-            var running = new HashSet<string>();
-            foreach (var (id, dir) in dirs)
-                if (paths.Any(p => p.StartsWith(dir!, StringComparison.OrdinalIgnoreCase)))
-                    running.Add(id);
 
             bool changed = false;
             foreach (var id in running)
@@ -82,9 +90,10 @@ public class PlayTracker
                 {
                     active[id] = now;
                     g.LastPlayed = Util.Now;
+                    g.Sessions++;
                     changed = true;
                 }
-                else g.Playtime += delta;
+                else g.AddPlay(delta);
             }
             var stopped = active.Keys.Where(k => !running.Contains(k)).ToList();
             foreach (var id in stopped)
@@ -97,7 +106,7 @@ public class PlayTracker
             foreach (var id in stopped) Stopped?.Invoke(id);
             if ((now - lastSave).TotalSeconds > 60 && active.Count > 0) { app.Lib.Save(); lastSave = now; }
         }
-        catch { }
+        catch (Exception e) { Log.Error("حساب وقت اللعب", e); }
         finally { busy = false; }
     }
 

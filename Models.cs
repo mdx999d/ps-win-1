@@ -26,8 +26,39 @@ public class Game
     [JsonPropertyName("last_played")] public double LastPlayed { get; set; }
     [JsonPropertyName("playtime")] public double Playtime { get; set; }
     [JsonPropertyName("launches")] public int Launches { get; set; }
+    /// <summary>ثواني اللعب لكل يوم (yyyy-MM-dd) — للإحصائيات.</summary>
+    [JsonPropertyName("daily")] public Dictionary<string, double> Daily { get; set; } = new();
+    [JsonPropertyName("sessions")] public int Sessions { get; set; }
+    [JsonPropertyName("size")] public long SizeBytes { get; set; }
+    [JsonPropertyName("size_at")] public double SizeAt { get; set; }
+    /// <summary>اللعبة انحذفت من الجهاز (نخفيها ونحتفظ بساعاتها لو رجعت).</summary>
+    [JsonPropertyName("missing")] public bool Missing { get; set; }
 
-    public Game Clone() => (Game)MemberwiseClone();
+    public Game Clone()
+    {
+        var c = (Game)MemberwiseClone();
+        c.Daily = new Dictionary<string, double>(Daily);
+        return c;
+    }
+
+    public static string Day(DateTime d) => d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void AddPlay(double seconds)
+    {
+        Playtime += seconds;
+        var k = Day(DateTime.Now);
+        Daily[k] = Daily.GetValueOrDefault(k) + seconds;
+        if (Daily.Count > 400)   // نخلي آخر سنة تقريباً
+            foreach (var old in Daily.Keys.OrderBy(x => x).Take(Daily.Count - 400).ToList()) Daily.Remove(old);
+    }
+
+    /// <summary>ثواني اللعب في آخر n يوم (اليوم منها).</summary>
+    public double LastDays(int n)
+    {
+        double t = 0;
+        for (int i = 0; i < n; i++) t += Daily.GetValueOrDefault(Day(DateTime.Now.AddDays(-i)));
+        return t;
+    }
 }
 
 public class LibraryData
@@ -54,21 +85,44 @@ public class Library
 
     public Library() => Load();
 
+    static readonly string BackupFile = DataFile + ".bak";
+    bool saveErrorShown;
+
+    static LibraryData? Read(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("الملف فاضي");
+        return JsonSerializer.Deserialize<LibraryData>(text, JsonOpts) ?? throw new InvalidDataException("الملف غير صالح");
+    }
+
     public void Load()
     {
+        LibraryData? data = null;
         try
         {
-            if (!File.Exists(DataFile)) return;
-            var data = JsonSerializer.Deserialize<LibraryData>(File.ReadAllText(DataFile), JsonOpts);
-            if (data != null)
-            {
-                Games = data.Games ?? new();
-                Settings = data.Settings ?? new();
-            }
+            data = Read(DataFile);
+            // نسخة احتياطية من آخر مكتبة سليمة، مرة وحدة عند كل فتح
+            if (data != null) try { File.Copy(DataFile, BackupFile, true); } catch { }
         }
-        catch
+        catch (Exception e)
         {
-            try { File.Copy(DataFile, DataFile + ".broken", true); } catch { }
+            // الملف خربان (مثلاً انطفى الجهاز وهو يحفظ): نحتفظ بنسخة منه ونرجع لآخر نسخة سليمة
+            Log.Error("قراءة المكتبة", e);
+            try { File.Copy(DataFile, $"{DataFile}.broken-{DateTime.Now:yyyyMMdd-HHmmss}", true); } catch { }
+            try { data = Read(BackupFile); if (data != null) Log.Info("تم استرجاع المكتبة من النسخة الاحتياطية"); }
+            catch (Exception e2) { Log.Error("قراءة النسخة الاحتياطية", e2); }
+        }
+        if (data == null) return;
+        Games = (data.Games ?? new()).Where(g => g != null).ToList();
+        Settings = data.Settings ?? new();
+        foreach (var g in Games)
+        {
+            // حقول ناقصة في ملف قديم أو معدّل يدوياً ما تطيّح البرنامج
+            if (string.IsNullOrEmpty(g.Id)) g.Id = Guid.NewGuid().ToString("N");
+            g.Name ??= ""; g.Target ??= ""; g.Args ??= ""; g.WorkDir ??= ""; g.Category ??= "";
+            g.Cover ??= ""; g.IconPath ??= ""; g.Hero ??= ""; g.Logo ??= ""; g.SteamAppId ??= ""; g.Source ??= "manual";
+            g.Daily ??= new();
         }
     }
 
@@ -78,11 +132,20 @@ public class Library
         {
             Directory.CreateDirectory(AppDir);
             var tmp = DataFile + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(new LibraryData { Games = Games, Settings = Settings }, JsonOpts));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new LibraryData { Games = Games, Settings = Settings }, JsonOpts);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes);
+                fs.Flush(true);   // نتأكد إن الملف انكتب فعلاً على القرص قبل ما نستبدل القديم
+            }
             File.Move(tmp, DataFile, true);
+            saveErrorShown = false;
         }
         catch (Exception e)
         {
+            Log.Error("حفظ المكتبة", e);
+            if (saveErrorShown) return;   // رسالة وحدة بس، مو مع كل محاولة حفظ
+            saveErrorShown = true;
             Ui.Error("تعذّر حفظ المكتبة:\n" + e.Message);
         }
     }
